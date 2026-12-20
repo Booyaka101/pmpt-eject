@@ -3,6 +3,27 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-20
+
+### Added
+
+- Zero-dependency Ed25519 DSSE v1.0 `index.json` verification (`dssePae`, `ed25519KeyId`,
+  `generateSigningKeyPair`, `signIndex`, `verifyIndexSignature`, `signStore`,
+  `SignatureVerificationError`) in `src/resolve.mjs` using Node's built-in `node:crypto`.
+  When `createPromptResolver({ publicKey })` is enabled, `index.json` is verified against
+  `index.json.sig` with exact byte equality plus per-prompt `sha256` pinning, and
+  stale-while-revalidate retains the last verified copy if a background refresh serves tampered data.
+- Sticky canary rollout (`stickyBucket`, `selectRolloutVersion`) with deterministic SHA-256
+  bucketing configurable via `index.json` metadata, resolver options, or per-call `expand()`,
+  plus non-blocking shadow `{{var}}` expand checks (`expand({ shadowVersion })`,
+  `expand({ shadowCheck: true })`, and `resolver.shadowCheck()`). All rollout and shadow metadata
+  stay non-enumerable so spreading or serializing `expand()` remains OpenAI-clean.
+- Cross-provider Prompt IR and compilers (`src/ir.mjs`, exported via `pmpt-eject/ir` and
+  re-exported from `src/capture.mjs`): `toPromptIR`, `compileToAnthropic`,
+  `compileToGeminiInteractions`, `compileToXaiResponses`, and `compilePromptIR`, with structured
+  lossy-field warnings for model pass-through, folded/downgraded roles, defaulted `max_tokens`,
+  unsupported built-in tools, dropped fields, and unresolved placeholders.
+
 ## [1.0.0] — 2026-08-06
 
 First release, 116 days before `v1/prompts` is deleted.
@@ -47,4 +68,5 @@ First release, 116 days before `v1/prompts` is deleted.
   `<name>.<id>.conflict.json` with a warning.
 - 105 tests (`npm test`), fully offline, run against two real recorded CDP transcripts.
 
+[1.1.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.0.0
