@@ -142,20 +142,29 @@ describe('Ed25519 index.json verification (zero-dep node:crypto)', () => {
     const kp = generateSigningKeyPair()
     await signStore(dir, kp.privateKeyPem)
 
-    let tamperIndex = false
-    const server = createServer(async (req, res) => {
-      const name = req.url.replace(/^\//, '')
+    const allowedFiles = new Map()
+    for (const fileName of [INDEX_FILE, INDEX_SIG_FILE, 'support-triage.pmpt_abc.json', 'release-notes.pmpt_def.json']) {
       try {
-        let body = await readFile(path.join(dir, name), 'utf8')
-        if (tamperIndex && name === INDEX_FILE) {
-          body = body.replace('support-triage', 'tampered-triage')
-        }
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(body)
+        allowedFiles.set(fileName, await readFile(path.join(dir, fileName), 'utf8'))
       } catch {
+        /* optional fixture file */
+      }
+    }
+
+    let tamperIndex = false
+    const server = createServer((req, res) => {
+      const name = String(req.url ?? '').replace(/^\//, '')
+      if (!allowedFiles.has(name)) {
         res.writeHead(404)
         res.end('not found')
+        return
       }
+      let body = allowedFiles.get(name)
+      if (tamperIndex && name === INDEX_FILE) {
+        body = body.replace('support-triage', 'tampered-triage')
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(body)
     })
     await new Promise((r) => server.listen(0, '127.0.0.1', r))
     const { port } = server.address()
