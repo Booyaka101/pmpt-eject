@@ -776,3 +776,13 @@ export async function runCapture(opts = {}) {
     recorded: record ? recordQueue.length : 0,
   }
 }
+
+export {
+  IR_VERSION,
+  TARGETS,
+  toPromptIR,
+  compileToAnthropic,
+  compileToGeminiInteractions,
+  compileToXaiResponses,
+  compilePromptIR,
+} from './ir.mjs'

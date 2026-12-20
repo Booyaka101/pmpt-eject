@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/resolve.mjs",
     "./capture": "./src/capture.mjs",
+    "./ir": "./src/ir.mjs",
     "./scan": "./src/scan.mjs",
     "./cdp": "./src/cdp.mjs",
     "./deadline": "./src/deadline.mjs",
