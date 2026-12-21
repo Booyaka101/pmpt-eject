@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-21
+
+### Fixed
+
+- Normalized `package.json` `bin` path (`bin/pmpt-eject.mjs`) for npm 11 compatibility.
+
+### Changed
+
+- Published via npm OIDC Trusted Publishing with verified SLSA provenance from GitHub Actions (`release.yml`).
+
 ## [1.1.0] - 2026-12-20
 
 ### Added
@@ -68,5 +78,6 @@ First release, 116 days before `v1/prompts` is deleted.
   `<name>.<id>.conflict.json` with a warning.
 - 105 tests (`npm test`), fully offline, run against two real recorded CDP transcripts.
 
+[1.1.1]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.0.0
