@@ -1,0 +1,52 @@
+{
+  "title": "pmpt-eject",
+  "repo_slug": "pmpt-eject",
+  "category": "OPENAI / MIGRATION",
+  "meta_right": "v1.1.1 · NODE 22+ · MIT",
+  "tagline": "Rescue OpenAI reusable prompts before v1/prompts shuts down. Keep hot-fixing them with no redeploy.",
+  "schematic": "radar",
+  "status": "ok",
+  "metrics": [
+    ["RUNTIME DEPS", "0 dependencies"],
+    ["NODE ENGINE", "Node 22+ / ESM"],
+    ["OFFLINE TESTS", "118 pass / 31 suites"],
+    ["SIGNING", "Ed25519 DSSE v1.0"]
+  ],
+  "buttons": [
+    {"label": "INSTALL / NPM", "primary": true},
+    {"label": "RELEASE v1.1.1", "primary": false},
+    {"label": "RESOLVER API", "primary": false}
+  ],
+  "pipeline": [
+    {"title": "Doctor", "lines": ["deadline countdown", "store + scan verdict"]},
+    {"title": "Capture", "lines": ["CDP on port 9222", "sniff pmpt_ JSON"]},
+    {"title": "Scan Gate", "lines": ["find stranded ids", "--strict exits 1"], "accent": true},
+    {"title": "Sign Store", "lines": ["index.json + files", "Ed25519 DSSE v1.0"]},
+    {"title": "Resolve / IR", "lines": ["SWR hot-fix + canary", "3-provider compilers"]}
+  ],
+  "telemetry_chart": {
+    "subtitle": "VERIFIED / NODE 24 / v1.1.1",
+    "rows": [
+      {"label": "Offline tests passing", "pct": 1.0, "value": "118 / 118 (31 suites)", "tone": "forest"},
+      {"label": "Runtime dependencies", "pct": 0.05, "value": "0 packages", "tone": "forest"},
+      {"label": "Prompt IR targets", "pct": 0.75, "value": "3 (Claude/Gemini/xAI)", "tone": "accent"},
+      {"label": "Test suite duration", "pct": 0.39, "value": "786 ms offline", "tone": "neutral"}
+    ]
+  },
+  "demo": {
+    "title": "pmpt-eject · bash",
+    "lines": [
+      {"kind": "cmd", "text": "npx pmpt-eject scan ."},
+      {"kind": "dim", "text": "prompts store: /home/me/app/prompts (1 prompt(s), captured 2026-08-06T09:12:44.000Z)"},
+      {"kind": "ok", "text": "CAPTURED  pmpt_abc (support-triage) 3 version(s)"},
+      {"kind": "accent", "text": "STRANDED  pmpt_def  src/notes.ts:3:38"},
+      {"kind": "accent", "text": "STRANDED  pmpt_ghi789  workers/digest.py:3:21"},
+      {"kind": "out", "text": "3 unique id(s) in 4 file(s): 1 captured, 2 stranded."},
+      {"kind": "dim", "text": "Add --strict to exit 1 in CI while any id is stranded."}
+    ]
+  },
+  "telemetry": {
+    "github_release": true,
+    "npm": "pmpt-eject"
+  }
+}
