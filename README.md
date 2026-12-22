@@ -219,15 +219,22 @@ Since v1.1.0, `pmpt-eject` also includes zero-dependency store signing, canary r
 ## Migration Diff
 
 ```diff
-- await client.responses.create({
--   prompt: { id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } }
-- })
-+ const prompts = createPromptResolver({
-+   source: 'https://raw.githubusercontent.com/me/app/main/prompts'
-+ })
-+ await client.responses.create(
-+   await prompts.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
-+ )
+- await client.responses.create({ prompt: { id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } } })
++ const prompts = createPromptResolver({ source: 'https://raw.githubusercontent.com/me/app/main/prompts' })
++ await client.responses.create(await prompts.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } }))
+```
+
+And the exact verbatim calls:
+
+**Before** (stops working on 2026-11-30):
+```js
+await client.responses.create({ prompt: { id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } } })
+```
+
+**After:**
+```js
+const prompts = createPromptResolver({ source: 'https://raw.githubusercontent.com/me/app/main/prompts' })
+await client.responses.create(await prompts.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } }))
 ```
 
 <picture>
