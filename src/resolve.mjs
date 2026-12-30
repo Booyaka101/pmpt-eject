@@ -540,7 +540,7 @@ export function createPromptResolver(options = {}) {
     if (!entry) return track(fetchResource(resource))
 
     const age = now() - entry.fetchedAt
-    if (age <= ttlMs) return entry.value
+    if (ttlMs > 0 && age < ttlMs) return entry.value
 
     if (entry.failedAt !== null && now() - entry.failedAt < failureBackoffMs) return entry.value
 
@@ -839,7 +839,7 @@ export function createPromptResolver(options = {}) {
       return [...cache.entries()].map(([resource, e]) => ({
         resource,
         ageMs: t - e.fetchedAt,
-        stale: t - e.fetchedAt > ttlMs,
+        stale: ttlMs === 0 || t - e.fetchedAt >= ttlMs,
         lastError: e.lastError ? e.lastError.message : null,
       }))
     },
