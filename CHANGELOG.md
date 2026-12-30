@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-30
+
+### Fixed
+
+- Replaced regex dash trimming in `slugify` (`src/capture.mjs`) with linear-time index trimming to avoid polynomial backtracking.
+- Updated `selectTargets` (`src/cdp.mjs`) to parse target URLs with `new URL()` and enforce exact/subdomain host matching, full URL origin/path/query matching, `host:port/path` matching, and empty/whitespace rejection.
+
 ## [1.1.1] - 2026-12-21
 
 ### Fixed
@@ -78,6 +85,7 @@ First release, 116 days before `v1/prompts` is deleted.
   `<name>.<id>.conflict.json` with a warning.
 - 105 tests (`npm test`), fully offline, run against two real recorded CDP transcripts.
 
+[1.1.2]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.0.0
