@@ -181,6 +181,9 @@ describe('helpers', () => {
   test('slugify falls back when a prompt has no name', () => {
     assert.equal(slugify(null), 'prompt')
     assert.equal(slugify('Support Triage!'), 'support-triage')
+    assert.equal(slugify('---foo---bar---'), 'foo-bar')
+    assert.equal(slugify('---'), 'prompt')
+    assert.equal(slugify('a'.repeat(60)).length, 48)
   })
 })
 

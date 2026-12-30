@@ -35,6 +35,16 @@ describe('target discovery', () => {
 
   test('selectTargets narrows to the dashboard host', () => {
     assert.deepEqual(selectTargets(TARGETS, DEFAULT_MATCH).map((t) => t.id), ['1', '2', '4', '5'])
+    const spoofed = [
+      { id: 'a', url: 'https://evil.example/?next=platform.openai.com' },
+      { id: 'b', url: 'https://platform.openai.com.evil.example/prompts' },
+      { id: 'c', url: 'https://sub.platform.openai.com/prompts' },
+      { id: 'd', url: 'https://platform.openai.com/prompts' },
+      { id: 'e', url: 'not-a-url' },
+    ]
+    assert.deepEqual(selectTargets(spoofed, DEFAULT_MATCH).map((t) => t.id), ['c', 'd'])
+    assert.deepEqual(selectTargets(spoofed, 'https://platform.openai.com/prompts').map((t) => t.id), ['d'])
+    assert.deepEqual(selectTargets(spoofed, 'platform.openai.com/prompts').map((t) => t.id), ['c', 'd'])
   })
 
   test('a refused connection becomes the one-line start-Chrome instruction', async () => {

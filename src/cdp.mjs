@@ -100,13 +100,48 @@ export async function listTargets(opts = {}) {
   return json.filter((t) => t && t.type === 'page' && typeof t.webSocketDebuggerUrl === 'string')
 }
 
+const HOST_PATTERN = /^[a-z0-9.-]+$/i
+
+function matchesTargetUrl(rawUrl, match) {
+  if (typeof rawUrl !== 'string' || !match) return false
+  let parsed
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  const needle = match.trim().toLowerCase()
+  if (/^https?:\/\//i.test(needle)) {
+    try {
+      const target = new URL(needle)
+      return parsed.origin === target.origin && parsed.pathname.startsWith(target.pathname)
+    } catch {
+      return false
+    }
+  }
+  if (HOST_PATTERN.test(needle) && needle.includes('.')) {
+    const host = parsed.hostname.toLowerCase()
+    return host === needle || host.endsWith(`.${needle}`)
+  }
+  const slash = needle.indexOf('/')
+  if (slash > 0) {
+    const hostNeedle = needle.slice(0, slash)
+    const pathNeedle = match.trim().slice(slash)
+    const host = parsed.hostname.toLowerCase()
+    return (host === hostNeedle || host.endsWith(`.${hostNeedle}`)) && parsed.pathname.startsWith(pathNeedle)
+  }
+  return parsed.host.toLowerCase().includes(needle) || parsed.pathname.includes(match)
+}
+
 /**
  * Narrow a target list to the pages we care about.
+ * Hostnames match the exact host or a subdomain; full http(s) URLs match origin
+ * and path prefix; other values match host or path.
  * @param {Array<{url?:string}>} targets
- * @param {string} [match] substring matched against the target URL
+ * @param {string} [match] host, URL prefix, or path fragment matched against the target URL
  */
 export function selectTargets(targets, match = DEFAULT_MATCH) {
-  return targets.filter((t) => typeof t.url === 'string' && t.url.includes(match))
+  return targets.filter((t) => matchesTargetUrl(t.url, match))
 }
 
 /**

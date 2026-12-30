@@ -323,12 +323,14 @@ export function versionFingerprint(body) {
 
 /** Filesystem-safe slug for the prompt filename. */
 export function slugify(name, fallback = 'prompt') {
-  const s = String(name ?? '')
+  const raw = String(name ?? '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
-  return s || fallback
+  let start = 0
+  let end = raw.length
+  while (start < end && raw.charCodeAt(start) === 45) start++
+  while (end > start && raw.charCodeAt(end - 1) === 45) end--
+  return raw.slice(start, end).slice(0, 48) || fallback
 }
 
 /** @param {{id:string,name?:string|null}} prompt */
