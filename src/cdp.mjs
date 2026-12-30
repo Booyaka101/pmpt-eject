@@ -103,18 +103,24 @@ export async function listTargets(opts = {}) {
 const HOST_PATTERN = /^[a-z0-9.-]+$/i
 
 function matchesTargetUrl(rawUrl, match) {
-  if (typeof rawUrl !== 'string' || !match) return false
+  if (typeof rawUrl !== 'string' || typeof match !== 'string') return false
+  const trimmed = match.trim()
+  if (!trimmed) return false
   let parsed
   try {
     parsed = new URL(rawUrl)
   } catch {
     return false
   }
-  const needle = match.trim().toLowerCase()
+  const needle = trimmed.toLowerCase()
   if (/^https?:\/\//i.test(needle)) {
     try {
-      const target = new URL(needle)
-      return parsed.origin === target.origin && parsed.pathname.startsWith(target.pathname)
+      const target = new URL(trimmed)
+      return (
+        parsed.origin === target.origin &&
+        parsed.pathname.startsWith(target.pathname) &&
+        (!target.search || parsed.search === target.search)
+      )
     } catch {
       return false
     }
@@ -126,11 +132,13 @@ function matchesTargetUrl(rawUrl, match) {
   const slash = needle.indexOf('/')
   if (slash > 0) {
     const hostNeedle = needle.slice(0, slash)
-    const pathNeedle = match.trim().slice(slash)
-    const host = parsed.hostname.toLowerCase()
-    return (host === hostNeedle || host.endsWith(`.${hostNeedle}`)) && parsed.pathname.startsWith(pathNeedle)
+    const pathNeedle = trimmed.slice(slash)
+    const hostMatches = hostNeedle.includes(':')
+      ? parsed.host.toLowerCase() === hostNeedle
+      : parsed.hostname.toLowerCase() === hostNeedle || parsed.hostname.toLowerCase().endsWith(`.${hostNeedle}`)
+    return hostMatches && parsed.pathname.startsWith(pathNeedle)
   }
-  return parsed.host.toLowerCase().includes(needle) || parsed.pathname.includes(match)
+  return parsed.host.toLowerCase().includes(needle) || parsed.pathname.includes(trimmed)
 }
 
 /**
