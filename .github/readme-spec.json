@@ -2,7 +2,7 @@
   "title": "pmpt-eject",
   "repo_slug": "pmpt-eject",
   "category": "OPENAI / MIGRATION",
-  "meta_right": "v1.1.1 · NODE 22+ · MIT",
+  "meta_right": "v1.1.2 · NODE 22+ · MIT",
   "tagline": "Rescue OpenAI reusable prompts before v1/prompts shuts down. Keep hot-fixing them with no redeploy.",
   "schematic": "radar",
   "status": "ok",
@@ -14,7 +14,7 @@
   ],
   "buttons": [
     {"label": "INSTALL / NPM", "primary": true},
-    {"label": "RELEASE v1.1.1", "primary": false},
+    {"label": "RELEASE v1.1.2", "primary": false},
     {"label": "RESOLVER API", "primary": false}
   ],
   "pipeline": [

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/pmpt-eject"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" /><img alt="INSTALL / NPM" src=".github/assets/btn-1-light.svg" height="34" /></picture></a>
-  <a href="https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.1"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="RELEASE v1.1.1" src=".github/assets/btn-2-light.svg" height="34" /></picture></a>
+  <a href="https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.2"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="RELEASE v1.1.2" src=".github/assets/btn-2-light.svg" height="34" /></picture></a>
   <a href="#resolver-api"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="RESOLVER API" src=".github/assets/btn-3-light.svg" height="34" /></picture></a>
 </p>
 
