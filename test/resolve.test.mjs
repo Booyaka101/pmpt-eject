@@ -455,11 +455,12 @@ describe('local directory sources', () => {
   test('ttlMs: 0 revalidates on every call', async (t) => {
     const srv = await serveStore('zero')
     t.after(() => srv.close())
-    const prompts = createPromptResolver({ source: srv.base, ttlMs: 0, onWarning: silent })
+    const prompts = createPromptResolver({ source: srv.base, ttlMs: 0, now: () => 1_000_000, onWarning: silent })
     await prompts.expand({ id: 'pmpt_hot' })
     const after = srv.state.requests
     await prompts.expand({ id: 'pmpt_hot' })
     await prompts.settled()
     assert.ok(srv.state.requests > after, 'ttlMs: 0 should always revalidate')
+    assert.equal(prompts.cacheState().every((s) => s.stale === true), true)
   })
 })

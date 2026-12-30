@@ -9,6 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Replaced regex dash trimming in `slugify` (`src/capture.mjs`) with linear-time index trimming to avoid polynomial backtracking.
 - Updated `selectTargets` (`src/cdp.mjs`) to parse target URLs with `new URL()` and enforce exact/subdomain host matching, full URL origin/path/query matching, `host:port/path` matching, and empty/whitespace rejection.
+- Fixed `ttlMs: 0` caching in `src/resolve.mjs` so same-millisecond calls revalidate and `cacheState()` reports entries as stale.
 
 ## [1.1.1] - 2026-12-21
 
