@@ -241,4 +241,66 @@ describe('runCapture', () => {
     const index = JSON.parse(await readFile(path.join(dir, 'index.json'), 'utf8'))
     assert.deepEqual(index.prompts, [])
   })
+
+  test('drains in-flight getResponseBody promises before closing session on abort', async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'pmpt-eject-drain-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const controller = new AbortController()
+    let closedBeforeBody = false
+
+    class DelayedBodySocket {
+      constructor() {
+        this.listeners = {}
+        this.closed = false
+        queueMicrotask(() => this.listeners.open?.())
+      }
+      addEventListener(name, cb) {
+        this.listeners[name] = cb
+      }
+      removeEventListener(name) {
+        delete this.listeners[name]
+      }
+      #emit(obj) {
+        this.listeners.message?.({ data: JSON.stringify(obj) })
+      }
+      send(raw) {
+        const msg = JSON.parse(raw)
+        if (msg.method === 'Network.enable') {
+          this.#emit({ id: msg.id, result: {} })
+          queueMicrotask(() => this.#emit(responseReceived('slow')))
+          setTimeout(() => controller.abort(), 20)
+          return
+        }
+        if (msg.method === 'Network.getResponseBody') {
+          setTimeout(() => {
+            if (this.closed) {
+              closedBeforeBody = true
+              return
+            }
+            this.#emit({ id: msg.id, result: { body: PROMPT_BODY, base64Encoded: false } })
+          }, 80)
+          return
+        }
+        this.#emit({ id: msg.id, result: {} })
+      }
+      close() {
+        this.closed = true
+        this.listeners.close?.({ reason: 'local' })
+      }
+    }
+
+    const result = await runCapture({
+      out: dir,
+      fetchImpl,
+      WebSocketImpl: DelayedBodySocket,
+      signal: controller.signal,
+      drainTimeoutMs: 500,
+      stdout: sink(),
+      stderr: sink(),
+    })
+
+    assert.equal(closedBeforeBody, false)
+    assert.equal(result.prompts, 1)
+    assert.equal(result.versions, 2)
+  })
 })

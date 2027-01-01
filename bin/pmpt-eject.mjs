@@ -1,20 +1,31 @@
 #!/usr/bin/env node
 /**
- * pmpt-eject — rescue OpenAI reusable prompt objects before v1/prompts shuts down
- * on 2026-11-30, and keep editing them afterwards without a redeploy.
+ * pmpt-eject — manage, sign, verify, compile, and shadow-check rescued OpenAI
+ * prompt stores locally or over HTTPS after v1/prompts shut down on 2026-11-30.
  *
- * Exit codes: 0 ok · 1 gate failed (stranded ids under --strict) · 2 usage or environment error.
+ * Exit codes: 0 ok · 1 gate failed · 2 usage or environment error.
  */
 
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 
 import { CdpUnavailableError, NoTargetError, DEFAULT_PORT, DEFAULT_MATCH } from '../src/cdp.mjs'
-import { runCapture, listConflictFiles, readStore, countVersions } from '../src/capture.mjs'
+import { runCapture, listConflictFiles, readStore, countVersions, resolveStorePath, highestVersion } from '../src/capture.mjs'
 import { scan, formatScan, ScanPathError } from '../src/scan.mjs'
+import {
+  INDEX_FILE,
+  INDEX_SIG_FILE,
+  createPromptResolver,
+  generateSigningKeyPair,
+  signStore,
+  substitute,
+  verifyIndexSignature,
+} from '../src/resolve.mjs'
+import { TARGETS, compilePromptIR, toPromptIR } from '../src/ir.mjs'
 import {
   countdownLine,
   daysUntilShutdown,
@@ -29,40 +40,64 @@ const EXIT_OK = 0
 const EXIT_GATE = 1
 const EXIT_ERROR = 2
 
-const HELP = `pmpt-eject — get your OpenAI prompts out before ${SHUTDOWN_LABEL}, and keep hot-fixing them after.
+const HELP = `pmpt-eject — manage, sign, verify, compile, and shadow-check rescued OpenAI prompt stores.
 
 USAGE
-  pmpt-eject capture [options]      rescue prompts from your logged-in Chrome
-  pmpt-eject scan [dir] [options]   find pmpt_ ids in your code, flag the unrescued
-  pmpt-eject doctor [dir]           countdown + a scan summary
+  pmpt-eject capture [options]                    rescue prompts from a logged-in Chrome
+  pmpt-eject scan [dir] [options]                 find pmpt_ ids in your code, flag unrescued ones
+  pmpt-eject doctor [dir] [options]               shutdown status + store and scan summary
+  pmpt-eject sign [dir] [options]                 pin sha256 hashes and sign index.json (DSSE v1.0)
+  pmpt-eject verify [dir] [options]               verify index.json.sig and pinned prompt sha256s
+  pmpt-eject compile <id> --to <target> [options] compile a prompt to another provider payload
+  pmpt-eject shadow <id> --shadow <v> [options]   compare {{var}} resolution against a candidate version
   pmpt-eject --help | --version
 
 capture
-  Attach to a Chrome you already started with --remote-debugging-port=9222 and
-  already signed in. Nothing is typed for you and no credentials are stored.
-  Open https://platform.openai.com/prompts, run this, then click through your
-  prompts — every one you open gets written to disk. Ctrl-C when done.
-
-  --port <n>        DevTools port (default ${DEFAULT_PORT})
-  --out <dir>       store directory (default prompts)
-  --match <str>     tab URL substring to attach to (default ${DEFAULT_MATCH})
-  --target <n>      pick tab n when several match, instead of being asked
-  --record <file>   also write the raw CDP transcript to <file> (jsonl)
+  --port <n>            DevTools port (default ${DEFAULT_PORT})
+  --out <dir>           store directory (default prompts)
+  --match <str>         tab URL substring to attach to (default ${DEFAULT_MATCH})
+  --target <n>          pick tab n when several match, instead of being asked
+  --record <file>       also write the raw CDP transcript to <file> (jsonl)
 
 scan
-  --strict          exit 1 if any id is STRANDED — this is the CI gate
-  --prompts <dir>   store to check against (default <dir>/prompts)
-  --json            machine-readable output
+  --strict              exit 1 if any id is STRANDED (CI gate)
+  --prompts <dir>       store to check against (default <dir>/prompts)
+  --json                machine-readable output
 
 doctor
-  --prompts <dir>   store to check against (default <dir>/prompts)
+  --prompts <dir>       store to check against (default <dir>/prompts)
+
+sign
+  --key <pem>           Ed25519 private key PEM path
+  --keygen <prefix>     generate <prefix>.key.pem and <prefix>.pub.pem, then sign
+  --key-id <id>         override the DSSE keyid written to index.json.sig
+
+verify
+  --pubkey <pem>        Ed25519 public key PEM path (required)
+  --expected-key-id <id> require a matching DSSE keyid
+  --json                machine-readable output
+
+compile
+  --to <target>         ${TARGETS.join(' | ')} (required)
+  --prompts <dir>       store directory (default prompts)
+  --version <v>         prompt version (default latest)
+  --var <k=v>           substitute variable (repeatable)
+  --model <m>           target provider model override
+  --strict              exit 1 if compilation produces lossy warnings
+
+shadow
+  --shadow <v>          candidate version to compare against (required)
+  --prompts <dir>       store directory (default prompts)
+  --primary <v>         primary version (default latest)
+  --var <k=v>           substitute variable (repeatable)
+  --json                machine-readable output
 
 EXIT CODES
   0 ok · 1 gate failed · 2 usage or environment error
 
-After ${SHUTDOWN_LABEL}, capture stops being useful — there will be nothing left
-to capture. The resolver (createPromptResolver) keeps working forever; it reads
-the store you own.
+v1/prompts shut down on ${SHUTDOWN_LABEL}. Capture only helps while a tab still
+holds cached data; the resolver, signing, IR compilers, and shadow checks keep
+working against your own store indefinitely.
 
   ${SOURCE_URL}
 `
@@ -86,7 +121,7 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(HELP)
     return EXIT_OK
   }
-  if (argv.includes('--version') || argv.includes('-v') || command === 'version') {
+  if ((!command && (argv.includes('--version') || argv.includes('-v'))) || command === 'version') {
     const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
     process.stdout.write(`${pkg.version}\n`)
     return EXIT_OK
@@ -100,6 +135,14 @@ export async function main(argv = process.argv.slice(2)) {
       return cmdScan(rest)
     case 'doctor':
       return cmdDoctor(rest)
+    case 'sign':
+      return cmdSign(rest)
+    case 'verify':
+      return cmdVerify(rest)
+    case 'compile':
+      return cmdCompile(rest)
+    case 'shadow':
+      return cmdShadow(rest)
     default:
       return fail(`Unknown command "${command}". Run \`pmpt-eject --help\`.`)
   }
@@ -130,8 +173,11 @@ async function cmdCapture(rest) {
     return fail(`--port must be a port number, got "${values.port}".`)
   }
   const targetIndex = values.target === undefined ? null : Number(values.target)
-  if (values.target !== undefined && !Number.isInteger(targetIndex)) {
-    return fail(`--target must be a whole number, got "${values.target}".`)
+  if (
+    values.target !== undefined &&
+    (values.target.trim() === '' || !Number.isInteger(targetIndex) || targetIndex < 0)
+  ) {
+    return fail(`--target must be a non-negative whole number, got "${values.target}".`)
   }
   const out = values.out ?? 'prompts'
 
@@ -348,6 +394,282 @@ async function cmdDoctor(rest) {
 
   process.stdout.write(`${lines.join('\n')}\n`)
   return EXIT_OK
+}
+
+function parseVars(entries) {
+  const vars = {}
+  for (const item of entries ?? []) {
+    const eq = item.indexOf('=')
+    if (eq <= 0) {
+      fail(`--var must be in key=value format, got "${item}".`)
+      return null
+    }
+    vars[item.slice(0, eq)] = item.slice(eq + 1)
+  }
+  return vars
+}
+
+async function cmdSign(rest) {
+  const parsed = parse(rest, {
+    key: { type: 'string' },
+    keygen: { type: 'string' },
+    'key-id': { type: 'string' },
+  })
+  if (!parsed) return EXIT_ERROR
+  const { values, positionals } = parsed
+  const dir = path.resolve(positionals[0] ?? 'prompts')
+
+  if (!values.key && !values.keygen) {
+    return fail('sign requires either --key <pem> or --keygen <out-prefix>.')
+  }
+  if (values.key && values.keygen) {
+    return fail('Pass either --key or --keygen, not both.')
+  }
+
+  try {
+    let privateKeyPem
+    let generated = null
+    if (values.keygen) {
+      const prefix = path.resolve(values.keygen)
+      const privPath = `${prefix}.key.pem`
+      const pubPath = `${prefix}.pub.pem`
+      await mkdir(path.dirname(prefix), { recursive: true })
+      const kp = generateSigningKeyPair()
+      await writeFile(privPath, kp.privateKeyPem, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+      await writeFile(pubPath, kp.publicKeyPem, { encoding: 'utf8', flag: 'wx' })
+      privateKeyPem = kp.privateKeyPem
+      generated = { privPath, pubPath }
+    } else {
+      privateKeyPem = await readFile(values.key, 'utf8')
+    }
+
+    const result = await signStore(dir, privateKeyPem, { keyId: values['key-id'] })
+    const keyId = result.envelope.signatures[0]?.keyid ?? 'unknown'
+    const signedCount = (result.index.prompts ?? []).filter((m) => m?.id).length
+    if (generated) {
+      process.stdout.write(`generated private key: ${generated.privPath}\n`)
+      process.stdout.write(`generated public key:  ${generated.pubPath}\n`)
+    }
+    process.stdout.write(
+      `signed ${signedCount} prompt(s) in ${dir}\n` +
+        `  keyid:     ${keyId}\n` +
+        `  signature: ${path.join(dir, result.signatureFile)}\n`,
+    )
+    return EXIT_OK
+  } catch (err) {
+    return fail(`sign failed: ${err.message}`)
+  }
+}
+
+async function cmdVerify(rest) {
+  const parsed = parse(rest, {
+    pubkey: { type: 'string' },
+    'expected-key-id': { type: 'string' },
+    json: { type: 'boolean', default: false },
+  })
+  if (!parsed) return EXIT_ERROR
+  const { values, positionals } = parsed
+  const dir = path.resolve(positionals[0] ?? 'prompts')
+
+  if (!values.pubkey) return fail('verify requires --pubkey <pem>.')
+
+  let pubKeyPem
+  try {
+    pubKeyPem = await readFile(values.pubkey, 'utf8')
+  } catch (err) {
+    return fail(`Could not read public key ${values.pubkey}: ${err.message}`)
+  }
+
+  const reportInvalid = (reason, promptChecks = []) => {
+    if (values.json) {
+      process.stdout.write(`${JSON.stringify({ valid: false, dir, keyId: null, reason, promptChecks }, null, 2)}\n`)
+    } else {
+      process.stderr.write(`INVALID  ${dir}: ${reason}\n`)
+    }
+    process.exitCode = EXIT_GATE
+    return EXIT_GATE
+  }
+
+  let rawIndex
+  try {
+    rawIndex = await readFile(path.join(dir, INDEX_FILE))
+  } catch (err) {
+    return fail(`Could not read ${path.join(dir, INDEX_FILE)}: ${err.message}`)
+  }
+
+  let envelope
+  try {
+    envelope = JSON.parse(await readFile(path.join(dir, INDEX_SIG_FILE), 'utf8'))
+  } catch (err) {
+    return reportInvalid(`Could not read valid ${INDEX_SIG_FILE}: ${err.message}`)
+  }
+
+  let checked
+  try {
+    checked = verifyIndexSignature(rawIndex, envelope, pubKeyPem, {
+      expectedKeyId: values['expected-key-id'],
+    })
+  } catch (err) {
+    return fail(`verify failed: ${err.message}`)
+  }
+  if (!checked.valid) return reportInvalid(checked.reason)
+
+  let index
+  try {
+    index = JSON.parse(rawIndex.toString('utf8'))
+  } catch (err) {
+    return fail(`${INDEX_FILE} is not valid JSON: ${err.message}`)
+  }
+  if (!Array.isArray(index.prompts)) {
+    return fail(`${INDEX_FILE} in ${dir} has no "prompts" array.`)
+  }
+
+  const promptChecks = []
+  for (const meta of index.prompts) {
+    if (!meta?.id) continue
+    const file = meta.file ?? `${meta.id}.json`
+    let filePath
+    try {
+      filePath = resolveStorePath(dir, file, { source: dir })
+    } catch (err) {
+      return reportInvalid(err.message, promptChecks)
+    }
+    if (typeof meta.sha256 === 'string' && meta.sha256) {
+      let bytes
+      try {
+        bytes = await readFile(filePath)
+      } catch (err) {
+        promptChecks.push({ id: meta.id, file, ok: false, reason: err.message })
+        return reportInvalid(`${file} could not be read: ${err.message}`, promptChecks)
+      }
+      const actual = createHash('sha256').update(bytes).digest('hex')
+      if (actual !== meta.sha256) {
+        promptChecks.push({ id: meta.id, file, ok: false, expected: meta.sha256, actual })
+        return reportInvalid(`${file} failed SHA-256 verification (expected ${meta.sha256}, got ${actual}).`, promptChecks)
+      }
+      promptChecks.push({ id: meta.id, file, ok: true, sha256: actual })
+    } else {
+      promptChecks.push({ id: meta.id, file, ok: true, sha256: null })
+    }
+  }
+
+  if (values.json) {
+    process.stdout.write(
+      `${JSON.stringify({ valid: true, dir, keyId: checked.keyId, promptsVerified: promptChecks.length, promptChecks }, null, 2)}\n`,
+    )
+  } else {
+    process.stdout.write(`VALID  ${dir} (keyid ${checked.keyId}, ${promptChecks.length} prompt file(s) checked)\n`)
+  }
+  return EXIT_OK
+}
+
+async function cmdCompile(rest) {
+  const parsed = parse(rest, {
+    to: { type: 'string' },
+    prompts: { type: 'string' },
+    version: { type: 'string' },
+    var: { type: 'string', multiple: true, default: [] },
+    model: { type: 'string' },
+    strict: { type: 'boolean', default: false },
+  })
+  if (!parsed) return EXIT_ERROR
+  const { values, positionals } = parsed
+  const id = positionals[0]
+  if (!id) return fail('compile requires a prompt id.')
+  if (!values.to || !TARGETS.includes(values.to)) {
+    return fail(`--to must be one of: ${TARGETS.join(', ')}.`)
+  }
+  const variables = parseVars(values.var)
+  if (!variables) return EXIT_ERROR
+
+  const promptsDir = path.resolve(values.prompts ?? 'prompts')
+  try {
+    const store = await readStore(promptsDir)
+    const prompt = store.prompts.get(id)
+    if (!prompt) {
+      const available = [...store.prompts.keys()]
+      const hint = available.length ? `Available ids: ${available.join(', ')}` : `Store at ${promptsDir} is empty.`
+      return fail(`Prompt "${id}" is not in the store at ${promptsDir}. ${hint}`)
+    }
+    const availableVersions = [...prompt.versions.keys()]
+    const wanted = values.version ?? prompt.latest ?? highestVersion(availableVersions)
+    if (!wanted || !prompt.versions.has(wanted)) {
+      return fail(
+        `Prompt "${id}" has no version "${wanted ?? '(latest)'}". Available versions: ${availableVersions.length ? availableVersions.join(', ') : '(none)'}.`,
+      )
+    }
+
+    const ir = toPromptIR({ ...prompt.versions.get(wanted), id, version: wanted })
+    const unresolved = new Set()
+    if (typeof ir.instructions === 'string') {
+      ir.instructions = substitute(ir.instructions, variables, unresolved)
+    }
+    ir.messages = ir.messages.map((m) => ({
+      ...m,
+      content: substitute(m.content, variables, unresolved),
+    }))
+    ir.unresolved = [...unresolved].sort()
+
+    const compiled = compilePromptIR(ir, values.to, values.model ? { model: values.model } : {})
+    process.stdout.write(`${JSON.stringify(compiled, null, 2)}\n`)
+    if (values.strict && compiled.lossy) {
+      const lossyCount = compiled.warnings.filter((w) => w.severity !== 'info').length
+      process.stderr.write(`--strict: failing because compilation produced ${lossyCount} lossy warning(s).\n`)
+      process.exitCode = EXIT_GATE
+      return EXIT_GATE
+    }
+    return EXIT_OK
+  } catch (err) {
+    return fail(`compile failed: ${err.message}`)
+  }
+}
+
+async function cmdShadow(rest) {
+  const parsed = parse(rest, {
+    shadow: { type: 'string' },
+    prompts: { type: 'string' },
+    primary: { type: 'string' },
+    var: { type: 'string', multiple: true, default: [] },
+    json: { type: 'boolean', default: false },
+  })
+  if (!parsed) return EXIT_ERROR
+  const { values, positionals } = parsed
+  const id = positionals[0]
+  if (!id) return fail('shadow requires a prompt id.')
+  if (!values.shadow) return fail('shadow requires --shadow <version>.')
+  const variables = parseVars(values.var)
+  if (!variables) return EXIT_ERROR
+
+  const promptsDir = path.resolve(values.prompts ?? 'prompts')
+  try {
+    const resolver = createPromptResolver({ source: promptsDir, onWarning: () => {} })
+    const report = await resolver.shadowCheck({
+      id,
+      primaryVersion: values.primary,
+      shadowVersion: values.shadow,
+      variables,
+    })
+    if (values.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+    } else {
+      const badge = report.ok ? 'OK' : 'FAIL'
+      const lines = [
+        `${badge}  ${report.promptId}: ${report.primaryVersion} -> ${report.shadowVersion}`,
+      ]
+      if (report.error) lines.push(`  error:   ${report.error}`)
+      if (report.addedUnresolved.length) lines.push(`  added:   ${report.addedUnresolved.join(', ')}`)
+      if (report.removedUnresolved.length) lines.push(`  removed: ${report.removedUnresolved.join(', ')}`)
+      if (report.shadowUnresolved.length) lines.push(`  unresolved: ${report.shadowUnresolved.join(', ')}`)
+      process.stdout.write(`${lines.join('\n')}\n`)
+    }
+    if (!report.ok) {
+      process.exitCode = EXIT_GATE
+      return EXIT_GATE
+    }
+    return EXIT_OK
+  } catch (err) {
+    return fail(`shadow failed: ${err.message}`)
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

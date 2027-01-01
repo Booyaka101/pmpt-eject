@@ -24,6 +24,65 @@ export const SCHEMA_VERSION = 1
 
 export const INDEX_FILE = 'index.json'
 
+/** The store was read but is not in the pmpt-eject on-disk format. */
+export class InvalidStoreError extends Error {
+  constructor(message, { source, resource } = {}) {
+    super(message)
+    this.name = 'InvalidStoreError'
+    this.code = 'INVALID_STORE'
+    this.source = source
+    this.resource = resource
+  }
+}
+
+/**
+ * Validate a relative resource path from `index.json` (or caller options) so it
+ * cannot escape the store root or point at an arbitrary URL or absolute path.
+ */
+export function assertSafeResourcePath(resource, source = '') {
+  const reject = (reason) => {
+    throw new InvalidStoreError(`Unsafe store resource path "${String(resource)}": ${reason}`, {
+      source,
+      resource: typeof resource === 'string' ? resource : String(resource),
+    })
+  }
+  if (typeof resource !== 'string' || !resource.trim()) reject('path must be a non-empty string.')
+  if (resource.includes('\0')) reject('path contains a null byte.')
+  if (path.posix.isAbsolute(resource) || path.win32.isAbsolute(resource)) reject('absolute paths are not allowed.')
+  if (/^[A-Za-z]:/.test(resource) || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(resource)) {
+    reject('drive-prefixed and URL-scheme paths are not allowed.')
+  }
+  const hasDotDot = (value) => value.split(/[\\/]/).some((seg) => seg === '..')
+  if (hasDotDot(resource)) reject('path traversal ("..") is not allowed.')
+  let decoded = null
+  try {
+    decoded = decodeURIComponent(resource)
+  } catch {
+    /* ignore malformed percent escapes on local filenames */
+  }
+  if (decoded !== null && (decoded.includes('\0') || hasDotDot(decoded))) {
+    reject('encoded path traversal is not allowed.')
+  }
+  return resource
+}
+
+/**
+ * Resolve a store-relative resource path and verify lexical containment within `dir`.
+ */
+export function resolveStorePath(dir, resource, { source = dir } = {}) {
+  assertSafeResourcePath(resource, source)
+  const root = path.resolve(dir)
+  const resolved = path.resolve(root, resource)
+  const rel = path.relative(root, resolved)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new InvalidStoreError(`Unsafe store resource path "${resource}": resolves outside ${root}.`, {
+      source,
+      resource,
+    })
+  }
+  return resolved
+}
+
 const ID_KEYS = ['id', 'prompt_id', 'promptId', 'promptID']
 const NAME_KEYS = ['name', 'title', 'prompt_name', 'promptName', 'display_name', 'displayName', 'slug']
 const VERSION_KEYS = ['version', 'version_number', 'versionNumber', 'version_label', 'versionLabel', 'revision']
@@ -97,22 +156,32 @@ function findPromptId(node) {
   return null
 }
 
-/** Flatten a message `content` that may be a string or an array of typed parts. */
-function contentToString(content) {
+/**
+ * Flatten a message `content` that may be a string or an array of typed parts.
+ * When `droppedParts` is provided, non-text part types are appended to it.
+ */
+export function flattenContent(content, droppedParts) {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
     const parts = []
     for (const p of content) {
-      if (typeof p === 'string') parts.push(p)
-      else if (p && typeof p === 'object') {
+      if (typeof p === 'string') {
+        parts.push(p)
+      } else if (p && typeof p === 'object') {
         if (typeof p.text === 'string') parts.push(p.text)
         else if (typeof p.content === 'string') parts.push(p.content)
         else if (typeof p.value === 'string') parts.push(p.value)
+        else droppedParts?.push(typeof p.type === 'string' && p.type ? p.type : 'unknown')
+      } else {
+        droppedParts?.push(p === null ? 'null' : typeof p)
       }
     }
     return parts.join('')
   }
-  if (content && typeof content === 'object' && typeof content.text === 'string') return content.text
+  if (content && typeof content === 'object') {
+    if (typeof content.text === 'string') return content.text
+    droppedParts?.push(typeof content.type === 'string' && content.type ? content.type : 'object')
+  }
   return null
 }
 
@@ -122,7 +191,7 @@ function normaliseMessages(raw) {
   for (const m of raw) {
     if (!m || typeof m !== 'object' || Array.isArray(m)) return null
     const role = typeof m.role === 'string' ? m.role : null
-    const content = contentToString(m.content ?? m.text ?? m.value)
+    const content = flattenContent(m.content ?? m.text ?? m.value)
     if (!role || content === null) return null
     out.push({ role, content })
   }
@@ -363,23 +432,30 @@ export async function readStore(dir) {
   try {
     index = JSON.parse(indexRaw)
   } catch (err) {
-    throw new Error(`${path.join(dir, INDEX_FILE)} is not valid JSON: ${err.message}`)
+    throw new InvalidStoreError(`${path.join(dir, INDEX_FILE)} is not valid JSON: ${err.message}`, {
+      source: dir,
+      resource: INDEX_FILE,
+    })
   }
   store.schemaVersion = index.schemaVersion ?? SCHEMA_VERSION
   store.capturedAt = index.capturedAt ?? null
   for (const meta of index.prompts ?? []) {
     if (!meta?.id) continue
     const file = meta.file ?? fileNameFor(meta)
+    const filePath = resolveStorePath(dir, file, { source: dir })
     let body
     try {
-      body = JSON.parse(await readFile(path.join(dir, file), 'utf8'))
+      body = JSON.parse(await readFile(filePath, 'utf8'))
     } catch (err) {
       if (err.code === 'ENOENT') {
         store.missingFiles.push(file)
         store.prompts.set(meta.id, { id: meta.id, name: meta.name ?? null, file, latest: meta.latest ?? null, versions: new Map() })
         continue
       }
-      throw new Error(`Could not read ${path.join(dir, file)}: ${err.message}`)
+      throw new InvalidStoreError(`Could not read ${filePath}: ${err.message}`, {
+        source: dir,
+        resource: file,
+      })
     }
     const versions = new Map(Object.entries(body.versions ?? {}))
     store.prompts.set(meta.id, {
@@ -476,8 +552,30 @@ export async function writeStore(dir, store, opts = {}) {
   for (const [id, list] of byPrompt) {
     const entry = store.prompts.get(id) ?? { id, name: null }
     const file = `${slugify(entry.name)}.${id}.conflict.json`
-    const existingRaw = await readFile(path.join(dir, file), 'utf8').catch(() => null)
-    const prior = existingRaw ? JSON.parse(existingRaw) : { id, name: entry.name ?? null, conflicts: [] }
+    const conflictPath = path.join(dir, file)
+    let existingRaw = null
+    try {
+      existingRaw = await readFile(conflictPath, 'utf8')
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err
+    }
+    let prior = { id, name: entry.name ?? null, conflicts: [] }
+    if (existingRaw !== null) {
+      try {
+        prior = JSON.parse(existingRaw)
+      } catch (err) {
+        throw new InvalidStoreError(`${conflictPath} is not valid JSON: ${err.message}`, {
+          source: dir,
+          resource: file,
+        })
+      }
+      if (!prior || typeof prior !== 'object' || !Array.isArray(prior.conflicts)) {
+        throw new InvalidStoreError(`${conflictPath} has no "conflicts" array.`, {
+          source: dir,
+          resource: file,
+        })
+      }
+    }
     prior.conflicts.push(
       ...list.map((c) => ({
         version: c.version,
@@ -486,7 +584,7 @@ export async function writeStore(dir, store, opts = {}) {
         captured: c.incoming,
       })),
     )
-    await writeFile(path.join(dir, file), stringify(prior), 'utf8')
+    await writeFile(conflictPath, stringify(prior), 'utf8')
     conflictFiles.push(file)
   }
   return { files, conflictFiles }
@@ -629,6 +727,7 @@ export async function listConflictFiles(dir) {
  * @param {{write:(s:string)=>void, isTTY?:boolean}} [opts.stdout]
  * @param {{write:(s:string)=>void, isTTY?:boolean}} [opts.stderr]
  * @param {AbortSignal} [opts.signal] abort to stop and flush
+ * @param {number} [opts.drainTimeoutMs] max ms to wait for in-flight getResponseBody calls on stop
  * @returns {Promise<{ prompts:number, versions:number, addedVersions:number, conflicts:number, files:string[], conflictFiles:string[], target:any, bodiesSeen:number }>}
  */
 export async function runCapture(opts = {}) {
@@ -642,6 +741,7 @@ export async function runCapture(opts = {}) {
     stdout = process.stdout,
     stderr = process.stderr,
     signal,
+    drainTimeoutMs = 2_000,
     fetchImpl,
     WebSocketImpl,
   } = opts
@@ -684,6 +784,7 @@ export async function runCapture(opts = {}) {
   )
 
   let dirty = false
+  let stopping = false
   const pendingBodies = new Set()
   const retryOnFinish = new Map()
 
@@ -694,28 +795,34 @@ export async function runCapture(opts = {}) {
   }
   paint()
 
-  const takeBody = async (requestId, url) => {
-    const key = requestId
-    pendingBodies.add(key)
-    try {
-      const result = await session.send('Network.getResponseBody', { requestId })
-      const text = decodeBody(result)
-      const before = collector.versionCount + collector.promptCount
-      collector.ingest(text, { url })
-      if (collector.versionCount + collector.promptCount !== before) {
-        dirty = true
-        paint()
+  const trackBody = (promise) => {
+    pendingBodies.add(promise)
+    promise.finally(() => pendingBodies.delete(promise))
+    return promise
+  }
+
+  const takeBody = (requestId, url) => {
+    const promise = (async () => {
+      try {
+        const result = await session.send('Network.getResponseBody', { requestId })
+        const text = decodeBody(result)
+        const before = collector.versionCount + collector.promptCount
+        collector.ingest(text, { url })
+        if (collector.versionCount + collector.promptCount !== before) {
+          dirty = true
+          paint()
+        }
+        return true
+      } catch (err) {
+        if (err instanceof CdpProtocolError) return false
+        return false
       }
-      return true
-    } catch (err) {
-      if (err instanceof CdpProtocolError) return false
-      return false
-    } finally {
-      pendingBodies.delete(key)
-    }
+    })()
+    return trackBody(promise)
   }
 
   session.on('Network.responseReceived', (params) => {
+    if (stopping) return
     const { requestId, response } = params
     if (!requestId) return
     if (isBinaryMime(response?.mimeType)) return
@@ -736,9 +843,11 @@ export async function runCapture(opts = {}) {
     retryOnFinish.delete(requestId)
     // Streaming and still-loading bodies are not readable at responseReceived
     // time; once loading finishes, try exactly once more.
-    attempt.promise.then((ok) => {
-      if (!ok) takeBody(requestId, attempt.url)
+    const retryPromise = attempt.promise.then((ok) => {
+      if (!ok && !session.closed) return takeBody(requestId, attempt.url)
+      return ok
     })
+    trackBody(retryPromise)
   })
 
   await session.send('Network.enable')
@@ -756,7 +865,23 @@ export async function runCapture(opts = {}) {
     })
   })
 
+  stopping = true
   if (stderr.isTTY) stderr.write('\n')
+  const drainDeadline = Date.now() + drainTimeoutMs
+  while (pendingBodies.size > 0) {
+    const remaining = drainDeadline - Date.now()
+    if (remaining <= 0) break
+    let timer
+    const timedOut = await Promise.race([
+      Promise.allSettled([...pendingBodies]).then(() => false),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), remaining)
+        timer.unref?.()
+      }),
+    ])
+    clearTimeout(timer)
+    if (timedOut) break
+  }
   session.close()
   await recordChain
 

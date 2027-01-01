@@ -463,4 +463,37 @@ describe('local directory sources', () => {
     assert.ok(srv.state.requests > after, 'ttlMs: 0 should always revalidate')
     assert.equal(prompts.cacheState().every((s) => s.stale === true), true)
   })
+
+  test('ttlMs: 0 keeps minimum failure backoff when remote goes offline', async (t) => {
+    const srv = await serveStore('offline-backoff')
+    t.after(() => srv.close())
+
+    let clock = 2_000_000
+    const prompts = createPromptResolver({
+      source: srv.base,
+      ttlMs: 0,
+      now: () => clock,
+      onWarning: silent,
+    })
+    assert.equal((await prompts.expand({ id: 'pmpt_hot' })).instructions, 'offline-backoff')
+
+    srv.state.status = 503
+    await prompts.expand({ id: 'pmpt_hot' })
+    await prompts.settled()
+    const afterFirstFail = srv.state.requests
+
+    // Still inside the 1000ms minimum backoff window
+    clock += 200
+    assert.equal((await prompts.expand({ id: 'pmpt_hot' })).instructions, 'offline-backoff')
+    await prompts.settled()
+    assert.equal(srv.state.requests, afterFirstFail)
+
+    // Once backoff expires, revalidation retries
+    srv.state.status = 200
+    srv.state.prompt.versions['1'].instructions = 'back-online'
+    clock += 1000
+    await prompts.expand({ id: 'pmpt_hot' })
+    await prompts.settled()
+    assert.equal((await prompts.expand({ id: 'pmpt_hot' })).instructions, 'back-online')
+  })
 })

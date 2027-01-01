@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import {
   INDEX_FILE,
   INDEX_SIG_FILE,
+  InvalidStoreError,
   SignatureVerificationError,
   createPromptResolver,
   dssePae,
@@ -199,6 +200,156 @@ describe('Ed25519 index.json verification (zero-dep node:crypto)', () => {
     const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 })
     assert.throws(() => createPromptResolver({ source: FIXTURE_PROMPTS, publicKey: rsa.publicKey }), TypeError)
   })
+
+  test('path traversal in meta.file is rejected by signStore, resolver, and readStore', async () => {
+    const dir = await copyFixtureStore()
+    const kp = generateSigningKeyPair()
+    try {
+      for (const badFile of ['../secrets.json', '/etc/passwd', '..\\secrets.json', 'ok\0.json', 'https://evil.example/a.json', '%2e%2e/secrets.json']) {
+        await writeFile(
+          path.join(dir, INDEX_FILE),
+          JSON.stringify({ schemaVersion: 1, prompts: [{ id: 'pmpt_evil', file: badFile, latest: '1' }] }),
+          'utf8',
+        )
+        await assert.rejects(() => signStore(dir, kp.privateKeyPem), InvalidStoreError)
+        await assert.rejects(() => captureMod.readStore(dir), InvalidStoreError)
+        const resolver = createPromptResolver({ source: dir, onWarning: silent })
+        await assert.rejects(() => resolver.expand({ id: 'pmpt_evil' }), InvalidStoreError)
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('signStore and Loader hash identical raw Buffer bytes (including UTF-8 BOM)', async () => {
+    const dir = await copyFixtureStore()
+    const kp = generateSigningKeyPair()
+    try {
+      const pFile = path.join(dir, 'support-triage.pmpt_abc.json')
+      const orig = await readFile(pFile)
+      await writeFile(pFile, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), orig]))
+      // signStore writes raw sha256; verify resolver hashes raw bytes too (JSON.parse of BOM fails or passes consistently, never sha256 mismatch)
+      await signStore(dir, kp.privateKeyPem)
+      const resolver = createPromptResolver({ source: dir, publicKey: kp.publicKeyPem, onWarning: silent })
+      await assert.rejects(
+        () => resolver.expand({ id: 'pmpt_abc' }),
+        (err) => {
+          assert.ok(err instanceof InvalidStoreError, `expected InvalidStoreError (not SHA-256 mismatch), got ${err.name}: ${err.message}`)
+          return true
+        },
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('signed sha256 refresh deduplicates concurrent fetches and falls back to warm verified cache on failure', async () => {
+    const dir = await copyFixtureStore()
+    const kp = generateSigningKeyPair()
+    await signStore(dir, kp.privateKeyPem)
+
+    const files = new Map()
+    const loadFiles = async () => {
+      for (const name of [INDEX_FILE, INDEX_SIG_FILE, 'support-triage.pmpt_abc.json', 'release-notes.pmpt_def.json']) {
+        files.set(name, await readFile(path.join(dir, name)))
+      }
+    }
+    await loadFiles()
+
+    let promptFetches = 0
+    let promptGate = null
+    let serveStalePrompt = false
+    const server = createServer(async (req, res) => {
+      const name = String(req.url ?? '').replace(/^\//, '')
+      if (name === 'support-triage.pmpt_abc.json') {
+        promptFetches++
+        if (promptGate) await promptGate
+        if (serveStalePrompt) {
+          res.writeHead(503)
+          res.end('unavailable')
+          return
+        }
+      }
+      const body = files.get(name)
+      if (!body) {
+        res.writeHead(404)
+        res.end('not found')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(body)
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const { port } = server.address()
+
+    try {
+      const pFile = path.join(dir, 'support-triage.pmpt_abc.json')
+      let clock = 10_000
+      const warnings = []
+
+      // Real concurrent race: index refreshes to new sha256, prompt still holds v1 hash
+      const raceResolver = createPromptResolver({
+        source: `http://127.0.0.1:${port}`,
+        publicKey: kp.publicKeyPem,
+        ttlMs: 1000,
+        now: () => clock,
+        onWarning: (m) => warnings.push(m),
+      })
+      const v1 = await raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      assert.equal(v1.instructions, 'You are a support agent for Acme.')
+      assert.equal(promptFetches, 1)
+
+      // Re-sign v2 while keeping prompt delayed and verify concurrent calls fire exactly 1 prompt fetch
+      await writeFile(pFile, (await readFile(pFile, 'utf8')).replaceAll('support agent', 'vip agent'), 'utf8')
+      await signStore(dir, kp.privateKeyPem)
+      await loadFiles()
+      // First advance clock so index refreshes via expand(), keeping prompt fetch gated
+      clock += 2000
+      let gate2
+      promptGate = new Promise((r) => (gate2 = r))
+      promptFetches = 0
+      // Call 1 triggers background index refresh
+      await raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      await new Promise((r) => setTimeout(r, 40))
+      // Index has updated sha256; fire two concurrent expands while promptGate blocks
+      const c1 = raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      const c2 = raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      await new Promise((r) => setTimeout(r, 40))
+      assert.equal(promptFetches, 1, `expected 1 deduplicated prompt fetch, got ${promptFetches}`)
+      gate2()
+      const [r1, r2] = await Promise.all([c1, c2])
+      assert.equal(r1.instructions, 'You are a vip agent for Acme.')
+      assert.equal(r2.instructions, 'You are a vip agent for Acme.')
+      promptGate = null
+
+      // Now simulate signed index update where prompt fetch returns 503 -> falls back to warm verified v2
+      await writeFile(pFile, (await readFile(pFile, 'utf8')).replaceAll('vip agent', 'elite agent'), 'utf8')
+      await signStore(dir, kp.privateKeyPem)
+      await loadFiles()
+      serveStalePrompt = true
+      clock += 2000
+      await raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      await raceResolver.settled()
+      const fallback = await raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      assert.equal(fallback.instructions, 'You are a vip agent for Acme.')
+      assert.ok(warnings.some((w) => /serving a stale copy/.test(w)))
+
+      // clearCache() must drop expectedSha256ByResource so a fresh unsigned/re-signed store loads cleanly
+      raceResolver.clearCache()
+      serveStalePrompt = false
+      const unsigned = createPromptResolver({ source: dir, onWarning: silent })
+      await unsigned.expand({ id: 'pmpt_abc' })
+      // Tamper prompt file while clearCache drops old pin on raceResolver
+      await writeFile(pFile, (await readFile(pFile, 'utf8')).replaceAll('elite agent', 'cleared agent'), 'utf8')
+      await signStore(dir, kp.privateKeyPem)
+      await loadFiles()
+      const afterClear = await raceResolver.expand({ id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } })
+      assert.equal(afterClear.instructions, 'You are a cleared agent for Acme.')
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('sticky canary rollout and shadow {{var}} expand check', () => {
@@ -327,6 +478,39 @@ describe('sticky canary rollout and shadow {{var}} expand check', () => {
     assert.equal(missingShadow.promptVersion, '2')
     assert.equal(missingShadow.shadowCheck.ok, false)
     assert.match(missingShadow.shadowCheck.error, /99/)
+
+    // canary: null with shadowCheck: true must not warn 'Shadow version "null" not found'
+    const nullWarnings = []
+    const nullReports = []
+    const nullCanary = createPromptResolver({
+      source: FIXTURE_PROMPTS,
+      rollout: { pmpt_abc: { stable: '2', canary: null, percentage: 50 } },
+      onWarning: (m) => nullWarnings.push(m),
+      onShadowCheck: (r) => nullReports.push(r),
+    })
+    const resNull = await nullCanary.expand({ id: 'pmpt_abc', shadowCheck: true, variables: { customer_name: 'Acme' } })
+    assert.equal(resNull.promptVersion, '2')
+    assert.equal(resNull.shadowCheck, null)
+    assert.equal(nullReports.length, 0)
+    assert.ok(!nullWarnings.some((w) => /"null"/.test(w)), nullWarnings.join('\n'))
+
+    // resolver.shadowCheck() forwards rolloutKey and onShadowCheck
+    const fwdReports = []
+    const fwd = createPromptResolver({
+      source: FIXTURE_PROMPTS,
+      rollout: { pmpt_abc: { stable: '2', canary: '3', percentage: 100 } },
+      onWarning: silent,
+    })
+    const fwdReport = await fwd.shadowCheck({
+      id: 'pmpt_abc',
+      shadowVersion: '2',
+      rolloutKey: 'acct_1',
+      variables: { customer_name: 'Acme', issue: 'refund' },
+      onShadowCheck: (r) => fwdReports.push(r),
+    })
+    assert.equal(fwdReport.primaryVersion, '3')
+    assert.equal(fwdReport.shadowVersion, '2')
+    assert.equal(fwdReports.length, 1)
   })
 })
 
@@ -479,5 +663,68 @@ describe('cross-provider Prompt IR compilers', () => {
     }
 
     assert.throws(() => compilePromptIR(cleanPrompt, 'unknown-provider'), RangeError)
+  })
+
+  test('string input, array content parts, Chat Completions tool_choice/response_format, and info-only lossy semantics', () => {
+    // String input becomes user turn
+    const strIR = toPromptIR({ input: 'Hello {{name}}' })
+    assert.deepEqual(strIR.messages, [{ role: 'user', content: 'Hello {{name}}' }])
+
+    // Mixed text + image parts extract text and warn without [object Object]
+    const mixed = {
+      input: [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'Look at ' },
+            { type: 'text', text: 'this chart' },
+            { type: 'input_image', image_url: 'https://example.com/chart.png' },
+          ],
+        },
+      ],
+      max_output_tokens: 100,
+    }
+    const mixedAnth = compileToAnthropic(mixed, { model: 'claude-sonnet-4-5' })
+    assert.deepEqual(mixedAnth.payload.messages, [{ role: 'user', content: 'Look at this chart' }])
+    assert.ok(mixedAnth.warnings.some((w) => w.code === 'CONTENT_PART_DROPPED'))
+    assert.equal(mixedAnth.lossy, true)
+
+    // Chat Completions tool_choice.function.name works in compileToAnthropic
+    const tc = compileToAnthropic(
+      {
+        input: 'Call tool',
+        max_output_tokens: 100,
+        tool_choice: { type: 'function', function: { name: 'lookup_ticket' } },
+      },
+      { model: 'claude-sonnet-4-5' },
+    )
+    assert.deepEqual(tc.payload.tool_choice, { type: 'tool', name: 'lookup_ticket' })
+    assert.equal(tc.lossy, false)
+
+    // Info-only warnings (DEFAULT_MAX_TOKENS_APPLIED, PARALLEL_TOOL_CALLS_INFO) do not set lossy: true
+    const infoOnly = compileToAnthropic(
+      { input: 'Hi', parallel_tool_calls: true },
+      { model: 'claude-sonnet-4-5' },
+    )
+    assert.ok(infoOnly.warnings.some((w) => w.code === 'DEFAULT_MAX_TOKENS_APPLIED' && w.severity === 'info'))
+    assert.ok(infoOnly.warnings.some((w) => w.code === 'PARALLEL_TOOL_CALLS_INFO' && w.severity === 'info'))
+    assert.equal(infoOnly.lossy, false)
+
+    // Chat Completions response_format.json_schema.schema works in compileToGeminiInteractions
+    const gemSchema = { type: 'object', properties: { answer: { type: 'string' } } }
+    const gem = compileToGeminiInteractions(
+      {
+        input: 'Return JSON',
+        response_format: { type: 'json_schema', json_schema: { name: 'Reply', schema: gemSchema } },
+      },
+      { model: 'gemini-helium' },
+    )
+    assert.deepEqual(gem.payload.response_format, gemSchema)
+    assert.equal(gem.lossy, false)
+
+    // xAI preserves string input cleanly with lossy: false
+    const xai = compileToXaiResponses({ input: 'Ping', max_output_tokens: 64 }, { model: 'grok-4' })
+    assert.deepEqual(xai.payload.input, [{ role: 'user', content: 'Ping' }])
+    assert.equal(xai.lossy, false)
   })
 })

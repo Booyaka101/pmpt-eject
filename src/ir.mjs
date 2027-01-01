@@ -8,7 +8,7 @@
  * Zero runtime dependencies.
  */
 
-import { PLACEHOLDER_RE } from './capture.mjs'
+import { PLACEHOLDER_RE, flattenContent } from './capture.mjs'
 
 export const IR_VERSION = 1
 
@@ -63,14 +63,21 @@ function normaliseRole(role) {
   return typeof role === 'string' && role.trim() ? role.trim().toLowerCase() : 'user'
 }
 
-function normaliseMessages(raw) {
+function normaliseMessages(raw, droppedParts) {
   if (!Array.isArray(raw)) return []
   return raw
     .filter((m) => m && typeof m === 'object')
     .map((m) => {
+      const flattened = flattenContent(m.content, droppedParts)
+      const content =
+        flattened !== null
+          ? flattened
+          : typeof m.content === 'object' && m.content !== null
+            ? ''
+            : String(m.content ?? '')
       const msg = {
         role: normaliseRole(m.role),
-        content: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
+        content,
       }
       if (typeof m.name === 'string' && m.name) msg.name = m.name
       if (typeof m.tool_call_id === 'string' && m.tool_call_id) msg.toolCallId = m.tool_call_id
@@ -92,18 +99,25 @@ export function toPromptIR(source) {
   }
 
   if (source.irVersion === IR_VERSION && Array.isArray(source.messages) && source.parameters && typeof source.parameters === 'object') {
+    const droppedParts = Array.isArray(source.droppedContentParts) ? [...source.droppedContentParts] : []
     return {
       ...source,
-      messages: normaliseMessages(source.messages),
+      messages: normaliseMessages(source.messages, droppedParts),
       variables: [...(source.variables ?? [])],
       unresolved: [...(source.unresolved ?? [])],
       parameters: { ...source.parameters },
       extra: { ...(source.extra ?? {}) },
+      ...(droppedParts.length ? { droppedContentParts: droppedParts } : {}),
     }
   }
 
   const instructions = typeof source.instructions === 'string' ? source.instructions : null
-  const messages = normaliseMessages(source.messages ?? source.input ?? [])
+  const droppedParts = []
+  const rawMessages = source.messages ?? source.input ?? []
+  const messages =
+    typeof rawMessages === 'string'
+      ? (rawMessages.length > 0 ? [{ role: 'user', content: rawMessages }] : [])
+      : normaliseMessages(rawMessages, droppedParts)
   const model = typeof source.model === 'string' && source.model.trim() ? source.model.trim() : null
 
   const detectedPlaceholders = new Set([
@@ -153,6 +167,7 @@ export function toPromptIR(source) {
     unresolved,
     parameters,
     extra,
+    ...(droppedParts.length ? { droppedContentParts: droppedParts } : {}),
   }
 }
 
@@ -160,7 +175,19 @@ function warn(warnings, code, field, message, severity = 'warning') {
   warnings.push({ code, field, severity, message })
 }
 
+function isLossy(warnings) {
+  return warnings.some((w) => w.severity !== 'info')
+}
+
 function checkUnresolvedAndExtra(ir, warnings, target) {
+  if (Array.isArray(ir.droppedContentParts) && ir.droppedContentParts.length > 0) {
+    warn(
+      warnings,
+      'CONTENT_PART_DROPPED',
+      'messages',
+      `Dropped non-text content part(s) while flattening message content for ${target}: ${ir.droppedContentParts.join(', ')}.`,
+    )
+  }
   if (ir.unresolved.length > 0) {
     warn(
       warnings,
@@ -329,8 +356,18 @@ export function compileToAnthropic(input, opts = {}) {
     else if (p.toolChoice === 'required') payload.tool_choice = { type: 'any' }
     else if (p.toolChoice === 'none') {
       warn(warnings, 'TOOL_CHOICE_NONE_LOSSY', 'tool_choice', 'Anthropic does not accept tool_choice="none"; omit tools to forbid calls.')
-    } else if (p.toolChoice && typeof p.toolChoice === 'object' && typeof p.toolChoice.name === 'string') {
-      payload.tool_choice = { type: 'tool', name: p.toolChoice.name }
+    } else if (p.toolChoice && typeof p.toolChoice === 'object') {
+      const toolName =
+        typeof p.toolChoice.name === 'string' && p.toolChoice.name
+          ? p.toolChoice.name
+          : p.toolChoice.type === 'function' && typeof p.toolChoice.function?.name === 'string' && p.toolChoice.function.name
+            ? p.toolChoice.function.name
+            : null
+      if (toolName) {
+        payload.tool_choice = { type: 'tool', name: toolName }
+      } else {
+        warn(warnings, 'TOOL_CHOICE_LOSSY', 'tool_choice', 'Custom OpenAI tool_choice shape could not be mapped to Anthropic.')
+      }
     } else {
       warn(warnings, 'TOOL_CHOICE_LOSSY', 'tool_choice', 'Custom OpenAI tool_choice shape could not be mapped to Anthropic.')
     }
@@ -385,7 +422,7 @@ export function compileToAnthropic(input, opts = {}) {
   }
 
   checkUnresolvedAndExtra(ir, warnings, 'anthropic')
-  return { target: 'anthropic', payload, warnings, lossy: warnings.length > 0 }
+  return { target: 'anthropic', payload, warnings, lossy: isLossy(warnings) }
 }
 
 /**
@@ -494,8 +531,12 @@ export function compileToGeminiInteractions(input, opts = {}) {
     )
   }
   if (p.responseFormat !== undefined) {
-    if (p.responseFormat?.type === 'json_schema' && p.responseFormat.schema) {
-      payload.response_format = p.responseFormat.schema
+    const jsonSchema =
+      p.responseFormat?.type === 'json_schema'
+        ? (p.responseFormat.schema ?? p.responseFormat.json_schema?.schema)
+        : null
+    if (jsonSchema) {
+      payload.response_format = jsonSchema
     } else if (p.responseFormat?.type === 'json_object') {
       payload.response_mime_type = 'application/json'
     } else {
@@ -535,7 +576,7 @@ export function compileToGeminiInteractions(input, opts = {}) {
   }
 
   checkUnresolvedAndExtra(ir, warnings, 'gemini-interactions')
-  return { target: 'gemini-interactions', payload, warnings, lossy: warnings.length > 0 }
+  return { target: 'gemini-interactions', payload, warnings, lossy: isLossy(warnings) }
 }
 
 const XAI_PASSTHROUGH_TOOLS = new Set(['web_search', 'x_search', 'code_execution'])
@@ -640,7 +681,7 @@ export function compileToXaiResponses(input, opts = {}) {
   }
 
   checkUnresolvedAndExtra(ir, warnings, 'xai-responses')
-  return { target: 'xai-responses', payload, warnings, lossy: warnings.length > 0 }
+  return { target: 'xai-responses', payload, warnings, lossy: isLossy(warnings) }
 }
 
 /**
