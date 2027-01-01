@@ -383,8 +383,17 @@ async function cmdDoctor(rest) {
 
   lines.push('')
   if (scanResult && scanResult.stranded.length) {
-    lines.push(`verdict    NOT SAFE — ${scanResult.stranded.length} id(s) in your code would break on ${SHUTDOWN_LABEL}.`)
-    lines.push(`           Next: \`pmpt-eject capture\` with those prompts open in your dashboard.`)
+    const past = isPastShutdown()
+    lines.push(
+      past
+        ? `verdict    NOT SAFE — ${scanResult.stranded.length} id(s) in your code broke when v1/prompts shut down on ${SHUTDOWN_LABEL}.`
+        : `verdict    NOT SAFE — ${scanResult.stranded.length} id(s) in your code would break on ${SHUTDOWN_LABEL}.`,
+    )
+    lines.push(
+      past
+        ? `           Next: restore those prompt bodies into ${promptsDir} and verify with \`pmpt-eject scan --strict\`.`
+        : `           Next: \`pmpt-eject capture\` with those prompts open in your dashboard.`,
+    )
   } else if (scanResult && scanResult.results.length) {
     lines.push(`verdict    SAFE — every pmpt_ id in this tree has captured content on disk.`)
     lines.push(`           Next: swap client.responses.create({ prompt: … }) for createPromptResolver().expand(…).`)
@@ -430,6 +439,7 @@ async function cmdSign(rest) {
     let privateKeyPem
     let generated = null
     if (values.keygen) {
+      await readFile(path.join(dir, INDEX_FILE))
       const prefix = path.resolve(values.keygen)
       const privPath = `${prefix}.key.pem`
       const pubPath = `${prefix}.pub.pem`

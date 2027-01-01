@@ -60,8 +60,14 @@ export function assertSafeResourcePath(resource, source = '') {
   } catch {
     /* ignore malformed percent escapes on local filenames */
   }
-  if (decoded !== null && (decoded.includes('\0') || hasDotDot(decoded))) {
-    reject('encoded path traversal is not allowed.')
+  if (
+    decoded !== null &&
+    (decoded.includes('\0') ||
+      path.posix.isAbsolute(decoded) ||
+      path.win32.isAbsolute(decoded) ||
+      hasDotDot(decoded))
+  ) {
+    reject('encoded path traversal or absolute path is not allowed.')
   }
   return resource
 }

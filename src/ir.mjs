@@ -356,20 +356,17 @@ export function compileToAnthropic(input, opts = {}) {
     else if (p.toolChoice === 'required') payload.tool_choice = { type: 'any' }
     else if (p.toolChoice === 'none') {
       warn(warnings, 'TOOL_CHOICE_NONE_LOSSY', 'tool_choice', 'Anthropic does not accept tool_choice="none"; omit tools to forbid calls.')
-    } else if (p.toolChoice && typeof p.toolChoice === 'object') {
-      const toolName =
-        typeof p.toolChoice.name === 'string' && p.toolChoice.name
-          ? p.toolChoice.name
-          : p.toolChoice.type === 'function' && typeof p.toolChoice.function?.name === 'string' && p.toolChoice.function.name
-            ? p.toolChoice.function.name
-            : null
-      if (toolName) {
-        payload.tool_choice = { type: 'tool', name: toolName }
-      } else {
-        warn(warnings, 'TOOL_CHOICE_LOSSY', 'tool_choice', 'Custom OpenAI tool_choice shape could not be mapped to Anthropic.')
-      }
     } else {
-      warn(warnings, 'TOOL_CHOICE_LOSSY', 'tool_choice', 'Custom OpenAI tool_choice shape could not be mapped to Anthropic.')
+      const toolName =
+        p.toolChoice && typeof p.toolChoice === 'object'
+          ? typeof p.toolChoice.name === 'string' && p.toolChoice.name
+            ? p.toolChoice.name
+            : p.toolChoice.type === 'function' && typeof p.toolChoice.function?.name === 'string' && p.toolChoice.function.name
+              ? p.toolChoice.function.name
+              : null
+          : null
+      if (toolName) payload.tool_choice = { type: 'tool', name: toolName }
+      else warn(warnings, 'TOOL_CHOICE_LOSSY', 'tool_choice', 'Custom OpenAI tool_choice shape could not be mapped to Anthropic.')
     }
   }
 

@@ -205,7 +205,7 @@ describe('Ed25519 index.json verification (zero-dep node:crypto)', () => {
     const dir = await copyFixtureStore()
     const kp = generateSigningKeyPair()
     try {
-      for (const badFile of ['../secrets.json', '/etc/passwd', '..\\secrets.json', 'ok\0.json', 'https://evil.example/a.json', '%2e%2e/secrets.json']) {
+      for (const badFile of ['../secrets.json', '/etc/passwd', '..\\secrets.json', 'ok\0.json', 'https://evil.example/a.json', '%2e%2e/secrets.json', '%2fetc%2fpasswd']) {
         await writeFile(
           path.join(dir, INDEX_FILE),
           JSON.stringify({ schemaVersion: 1, prompts: [{ id: 'pmpt_evil', file: badFile, latest: '1' }] }),
