@@ -14,9 +14,17 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { INDEX_FILE, PLACEHOLDER_RE, highestVersion } from './capture.mjs'
+import {
+  INDEX_FILE,
+  InvalidStoreError,
+  PLACEHOLDER_RE,
+  assertSafeResourcePath,
+  highestVersion,
+  resolveStorePath,
+} from './capture.mjs'
 
 export { SHUTDOWN_ISO, SHUTDOWN_LABEL, SOURCE_URL, daysUntilShutdown, countdownLine } from './deadline.mjs'
+export { InvalidStoreError }
 
 export const INDEX_SIG_FILE = 'index.json.sig'
 export const INDEX_DSSE_PAYLOAD_TYPE = 'application/vnd.pmpt-eject.index+json'
@@ -62,17 +70,6 @@ export class SourceUnavailableError extends Error {
     this.source = source
     this.resource = resource
     this.status = status ?? null
-  }
-}
-
-/** The store was read but is not in the pmpt-eject on-disk format. */
-export class InvalidStoreError extends Error {
-  constructor(message, { source, resource } = {}) {
-    super(message)
-    this.name = 'InvalidStoreError'
-    this.code = 'INVALID_STORE'
-    this.source = source
-    this.resource = resource
   }
 }
 
@@ -239,13 +236,15 @@ export async function signStore(dir, privateKey, opts = {}) {
   for (const meta of index.prompts) {
     if (!meta?.id) continue
     const file = meta.file ?? `${meta.id}.json`
-    const promptBytes = await readFile(path.join(dir, file))
+    const filePath = resolveStorePath(dir, file, { source: dir })
+    const promptBytes = await readFile(filePath)
     meta.sha256 = createHash('sha256').update(promptBytes).digest('hex')
   }
   const rawIndex = `${JSON.stringify(index, null, 2)}\n`
   await writeFile(indexPath, rawIndex, 'utf8')
   const envelope = signIndex(rawIndex, privateKey, { keyId: opts.keyId })
-  await writeFile(path.join(dir, sigFile), `${JSON.stringify(envelope, null, 2)}\n`, 'utf8')
+  const sigPath = resolveStorePath(dir, sigFile, { source: dir })
+  await writeFile(sigPath, `${JSON.stringify(envelope, null, 2)}\n`, 'utf8')
   return { index, envelope, signatureFile: sigFile }
 }
 
@@ -350,9 +349,9 @@ class Loader {
   }
 
   async #loadLocalRaw(resource) {
-    const file = path.join(this.dir, resource)
+    const file = resolveStorePath(this.dir, resource, { source: this.label })
     try {
-      return await readFile(file, 'utf8')
+      return await readFile(file)
     } catch (cause) {
       if (cause.code === 'ENOENT') {
         throw new SourceUnavailableError(
@@ -371,6 +370,7 @@ class Loader {
   }
 
   async #loadRemoteRaw(resource) {
+    assertSafeResourcePath(resource, this.label)
     const url = new URL(resource, this.base)
     let res
     try {
@@ -405,12 +405,13 @@ class Loader {
         status: res.status,
       })
     }
-    return await res.text()
+    return Buffer.from(await res.arrayBuffer())
   }
 
   parseJson(raw, resource) {
     try {
-      const json = JSON.parse(raw)
+      const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : raw
+      const json = JSON.parse(text)
       if (!json || typeof json !== 'object') throw new Error('not an object')
       return json
     } catch (cause) {
@@ -430,10 +431,11 @@ class Loader {
  * @property {typeof fetch} [fetchImpl]
  * @property {()=>number} [now] injectable clock, for tests
  * @property {number} [timeoutMs] per-request timeout for remote sources (default 10000)
+ * @property {number} [failureBackoffMs] backoff window after a failed background refresh (default min(ttlMs, 10000), or 1000 when ttlMs === 0)
  * @property {string|Buffer|import('node:crypto').KeyObject} [publicKey] optional Ed25519 public key to verify index.json against index.json.sig
  * @property {string} [signatureFile] detached DSSE signature filename (default: index.json.sig)
  * @property {string} [expectedKeyId] optional DSSE keyid restriction when publicKey is set
- * @property {Record<string, { stable?:string|number, canary:string|number, percentage:number, salt?:string }>} [rollout] optional per-prompt sticky canary rollout policies
+ * @property {Record<string, { stable?:string|number, canary?:string|number|null, percentage:number, salt?:string }>} [rollout] optional per-prompt sticky canary rollout policies
  * @property {(report:any)=>void} [onShadowCheck] optional callback receiving shadow {{var}} expand check reports
  */
 
@@ -449,6 +451,7 @@ export function createPromptResolver(options = {}) {
     fetchImpl,
     now = () => Date.now(),
     timeoutMs,
+    failureBackoffMs: configuredBackoffMs,
     publicKey = null,
     signatureFile = INDEX_SIG_FILE,
     expectedKeyId,
@@ -464,6 +467,9 @@ export function createPromptResolver(options = {}) {
   if (!Number.isFinite(ttlMs) || ttlMs < 0) {
     throw new TypeError(`createPromptResolver({ ttlMs }) must be a non-negative number, got ${ttlMs}.`)
   }
+  if (configuredBackoffMs !== undefined && (!Number.isFinite(configuredBackoffMs) || configuredBackoffMs < 0)) {
+    throw new TypeError(`createPromptResolver({ failureBackoffMs }) must be a non-negative number, got ${configuredBackoffMs}.`)
+  }
   const verifyPubKey = publicKey ? asEd25519PublicKey(publicKey) : null
 
   const loader = new Loader({ source, fetchImpl, timeoutMs })
@@ -472,11 +478,11 @@ export function createPromptResolver(options = {}) {
   /** @type {Map<string, string>} */
   const expectedSha256ByResource = new Map()
   const inflight = new Set()
-  const failureBackoffMs = Math.min(ttlMs, 10_000)
+  const failureBackoffMs = configuredBackoffMs ?? (ttlMs === 0 ? 1_000 : Math.min(ttlMs, 10_000))
 
   const fetchResource = async (resource) => {
     const raw = await loader.loadRaw(resource)
-    const rawSha256 = createHash('sha256').update(raw, 'utf8').digest('hex')
+    const rawSha256 = createHash('sha256').update(raw).digest('hex')
 
     if (resource === INDEX_FILE && verifyPubKey) {
       let sigEnvelope
@@ -507,13 +513,14 @@ export function createPromptResolver(options = {}) {
 
     const value = loader.parseJson(raw, resource)
     if (resource === INDEX_FILE && Array.isArray(value.prompts)) {
+      const previousExpected = new Map(expectedSha256ByResource)
       expectedSha256ByResource.clear()
       for (const meta of value.prompts) {
         if (meta?.id && typeof meta.sha256 === 'string' && meta.sha256) {
           const resName = meta.file ?? `${meta.id}.json`
           expectedSha256ByResource.set(resName, meta.sha256)
           const existing = cache.get(resName)
-          if (existing && existing.rawSha256 !== meta.sha256) {
+          if (existing && existing.rawSha256 !== meta.sha256 && previousExpected.get(resName) !== meta.sha256) {
             existing.failedAt = null
           }
         }
@@ -530,20 +537,9 @@ export function createPromptResolver(options = {}) {
     return p
   }
 
-  /**
-   * Stale-while-revalidate: a fresh entry is returned as-is, a stale one is
-   * returned immediately while a refresh runs in the background, and a refresh
-   * that fails warns and keeps serving the stale copy rather than throwing.
-   */
-  const load = async (resource) => {
-    const entry = cache.get(resource)
-    if (!entry) return track(fetchResource(resource))
+  const inBackoff = (entry) => entry.failedAt !== null && now() - entry.failedAt < failureBackoffMs
 
-    const age = now() - entry.fetchedAt
-    if (ttlMs > 0 && age < ttlMs) return entry.value
-
-    if (entry.failedAt !== null && now() - entry.failedAt < failureBackoffMs) return entry.value
-
+  const startRefresh = (resource, entry) => {
     if (!entry.refreshing) {
       entry.refreshing = track(
         fetchResource(resource)
@@ -564,6 +560,24 @@ export function createPromptResolver(options = {}) {
           }),
       )
     }
+    return entry.refreshing
+  }
+
+  /**
+   * Stale-while-revalidate: a fresh entry is returned as-is, a stale one is
+   * returned immediately while a refresh runs in the background, and a refresh
+   * that fails warns and keeps serving the stale copy rather than throwing.
+   */
+  const load = async (resource) => {
+    const entry = cache.get(resource)
+    if (!entry) return track(fetchResource(resource))
+
+    const age = now() - entry.fetchedAt
+    if (ttlMs > 0 && age < ttlMs) return entry.value
+
+    if (inBackoff(entry)) return entry.value
+
+    startRefresh(resource, entry)
     return entry.value
   }
 
@@ -713,8 +727,10 @@ export function createPromptResolver(options = {}) {
       let body = await load(resource)
       const cachedResource = cache.get(resource)
       if (typeof meta.sha256 === 'string' && meta.sha256 && cachedResource && cachedResource.rawSha256 !== meta.sha256) {
-        // index.json refreshed ahead of this prompt file; re-fetch once to pick up the matching signed update.
-        body = await track(fetchResource(resource))
+        // index.json refreshed ahead of this prompt file; reuse any in-flight refresh and fall back to warm cache on failure.
+        if (cachedResource.refreshing || !inBackoff(cachedResource)) {
+          body = await startRefresh(resource, cachedResource)
+        }
       }
 
       const versions = body.versions ?? {}
@@ -756,7 +772,7 @@ export function createPromptResolver(options = {}) {
       const shadowTarget =
         shadowVersion !== undefined && shadowVersion !== null
           ? String(shadowVersion)
-          : shadowCheck && activeRollout?.canary !== undefined && String(activeRollout.canary) !== wanted
+          : shadowCheck && activeRollout?.canary != null && String(activeRollout.canary) !== wanted
             ? String(activeRollout.canary)
             : null
 
@@ -787,10 +803,17 @@ export function createPromptResolver(options = {}) {
      * Compare `{{var}}` placeholder resolution between two versions without
      * switching live traffic.
      *
-     * @param {{ id:string, primaryVersion?:string|number, shadowVersion:string|number, variables?:Record<string, any> }} request
+     * @param {{ id:string, primaryVersion?:string|number, shadowVersion:string|number, variables?:Record<string, any>, rolloutKey?:string|number, onShadowCheck?:(report:any)=>void }} request
      */
     async shadowCheck(request = {}) {
-      const { id, primaryVersion, shadowVersion, variables = {} } = request
+      const {
+        id,
+        primaryVersion,
+        shadowVersion,
+        variables = {},
+        rolloutKey,
+        onShadowCheck: requestShadowCallback,
+      } = request
       if (shadowVersion === undefined || shadowVersion === null) {
         throw new TypeError('shadowCheck({ shadowVersion }) requires a candidate version to check.')
       }
@@ -798,7 +821,9 @@ export function createPromptResolver(options = {}) {
         id,
         ...(primaryVersion !== undefined && primaryVersion !== null ? { version: primaryVersion } : {}),
         variables,
+        ...(rolloutKey !== undefined ? { rolloutKey } : {}),
         shadowVersion,
+        ...(requestShadowCallback !== undefined ? { onShadowCheck: requestShadowCallback } : {}),
       })
       return expanded.shadowCheck
     },
@@ -831,6 +856,7 @@ export function createPromptResolver(options = {}) {
     /** Drop everything cached. */
     clearCache() {
       cache.clear()
+      expectedSha256ByResource.clear()
     },
 
     /** Inspect the cache — age per resource, and the last error if any. */

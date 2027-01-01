@@ -296,6 +296,22 @@ describe('on-disk format', () => {
     await writeFile(path.join(dir, 'index.json'), '{ not json', 'utf8')
     await assert.rejects(() => readStore(dir), /is not valid JSON/)
   })
+
+  test('writeStore rejects corrupt .conflict.json with InvalidStoreError', async (t) => {
+    const dir = await tmp()
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    await writeFile(path.join(dir, 'merge-me.pmpt_m.conflict.json'), '{ corrupt', 'utf8')
+    const store = emptyStore()
+    store.prompts.set('pmpt_m', { id: 'pmpt_m', name: 'merge-me', file: 'merge-me.pmpt_m.json', latest: '1', versions: new Map() })
+    await assert.rejects(
+      () =>
+        writeStore(dir, store, {
+          capturedAt: CAPTURED_AT,
+          conflicts: [{ id: 'pmpt_m', version: '1', existing: {}, incoming: {} }],
+        }),
+      /is not valid JSON/,
+    )
+  })
 })
 
 describe('live counter', () => {
