@@ -3,6 +3,33 @@
 All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2027-01-01
+
+### Added
+
+- Added `pmpt-eject sign [dir] --key <pem> | --keygen <prefix> [--key-id <id>]` to generate Ed25519 keys, pin per-prompt `sha256` digests, and write DSSE v1.0 `index.json.sig`.
+- Added `pmpt-eject verify [dir] --pubkey <pem> [--expected-key-id <id>] [--json]` (exits `0` when valid, `1` when invalid).
+- Added `pmpt-eject compile <id> --to <anthropic|gemini-interactions|xai-responses> [--prompts <dir>] [--version <v>] [--var k=v] [--model <m>] [--strict]` to compile stored prompts across providers and fail with exit `1` on lossy warnings under `--strict`.
+- Added `pmpt-eject shadow <id> --shadow <v> [--prompts <dir>] [--primary <v>] [--var k=v] [--json]` to compare `{{var}}` resolution against candidate versions.
+- Added configurable `failureBackoffMs` option on `createPromptResolver()`.
+
+### Fixed
+
+- Enforced store-root path containment validation on `meta.file` (rejecting `..`, encoded traversal or absolute paths, null bytes, drive prefixes, and URL schemes with `InvalidStoreError`) in `signStore()`, `Loader.#loadLocalRaw()`, `Loader.#loadRemoteRaw()`, `readStore()`, and `pmpt-eject verify`.
+- Hashed raw `Buffer` bytes consistently between `signStore()` and `Loader` (local and remote).
+- Deduplicated concurrent signed `sha256` refreshes against `entry.refreshing`, added warm verified cache fallback on refresh errors, only cleared `failedAt` when the pinned hash actually changes, and cleared `expectedSha256ByResource` inside `clearCache()`.
+- Guarded `activeRollout?.canary != null` so `canary: null` no longer warns about missing shadow version `"null"`.
+- Kept a 1000ms default failure backoff when `ttlMs === 0` so offline remotes are not hammered on every call.
+- Forwarded `rolloutKey` and `onShadowCheck` in `resolver.shadowCheck()`.
+- Preserved string `source.input` as a user turn in `toPromptIR()`, flattened typed content-part arrays via shared `flattenContent()` (emitting `CONTENT_PART_DROPPED` for dropped non-text parts instead of `"[object Object]"`), supported Chat Completions `tool_choice.function.name` in `compileToAnthropic()` and `response_format.json_schema.schema` in `compileToGeminiInteractions()`, and excluded `severity === "info"` notes from setting `lossy: true` across all three compilers.
+- Stopped hijacking `<cmd> --version` globally in `bin/pmpt-eject.mjs`, rejected negative and empty `--target` values upfront, checked `index.json` before writing keys in `sign --keygen`, and updated `doctor` stranded-id wording for post-shutdown runs.
+- Stored actual in-flight `takeBody` and retry promises in `pendingBodies` in `src/capture.mjs` and drained them with a bounded timeout before `session.close()`.
+- Validated existing `.conflict.json` contents in `writeStore()`, raising `InvalidStoreError` on corrupt JSON or missing `conflicts` arrays.
+
+### Changed
+
+- Updated `README.md` for post-shutdown 2027 guidance and full v1.1/v1.2 CLI and resolver documentation.
+
 ## [1.1.2] - 2026-12-30
 
 ### Fixed
@@ -86,6 +113,7 @@ First release, 116 days before `v1/prompts` is deleted.
   `<name>.<id>.conflict.json` with a warning.
 - 105 tests (`npm test`), fully offline, run against two real recorded CDP transcripts.
 
+[1.2.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.2.0
 [1.1.2]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.2
 [1.1.1]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.0

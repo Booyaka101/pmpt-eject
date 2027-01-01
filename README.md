@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/pmpt-eject"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg" /><img alt="INSTALL / NPM" src=".github/assets/btn-1-light.svg" height="34" /></picture></a>
-  <a href="https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.1.2"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="RELEASE v1.1.2" src=".github/assets/btn-2-light.svg" height="34" /></picture></a>
+  <a href="https://github.com/Booyaka101/pmpt-eject/releases/tag/v1.2.0"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" /><img alt="RELEASE v1.2.0" src=".github/assets/btn-2-light.svg" height="34" /></picture></a>
   <a href="#resolver-api"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" /><source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" /><img alt="RESOLVER API" src=".github/assets/btn-3-light.svg" height="34" /></picture></a>
 </p>
 
@@ -22,15 +22,17 @@
   <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#migration-diff">Migration Diff</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
 </p>
 
-> **OpenAI is deleting your stored prompts on November 30, 2026.**
-> `v1/prompts` shuts down, the prompt content goes with it, and there is **no export API**:
-> the sanctioned migration is copy-and-paste out of the dashboard, by hand, one version at a time.
+> **OpenAI shut down `v1/prompts` on November 30, 2026.**
+> Prompt objects are no longer served by OpenAI and there was **no export API**.
+> For teams already running a local or Git-backed prompt store, `pmpt-eject` provides the
+> runtime resolver, Ed25519 DSSE v1.0 signing and verification, sticky canary rollouts, shadow
+> checks, and cross-provider Prompt IR compilers straight from a zero-dependency CLI.
 >
-> Run `npx pmpt-eject doctor` for a live countdown. As of 2026-08-06 there were **116 days** left.
+> Run `npx pmpt-eject doctor` to check shutdown status and audit any remaining `pmpt_` references.
 
-`pmpt-eject` gets your prompts out through the browser session you already have open, tells you
-which prompt ids in your codebase are still unrescued, and gives you back the one thing the
-managed prompt object was actually good for: **editing a prompt in production without a redeploy.**
+`pmpt-eject` lets you edit rescued prompts in production without a redeploy, sign and verify
+the store locally, check candidate versions against live `{{var}}` sets, and compile prompts
+to Anthropic Messages, Gemini Interactions, or xAI Responses payloads.
 Zero runtime dependencies. Node 22+. MIT.
 
 <picture>
@@ -226,7 +228,7 @@ Since v1.1.0, `pmpt-eject` also includes zero-dependency store signing, canary r
 
 And the exact verbatim calls:
 
-**Before** (stops working on 2026-11-30):
+**Before** (stopped working on 2026-11-30):
 ```js
 await client.responses.create({ prompt: { id: 'pmpt_abc', version: '2', variables: { customer_name: 'Acme' } } })
 ```
@@ -251,7 +253,7 @@ await client.responses.create(await prompts.expand({ id: 'pmpt_abc', version: '2
   <img alt="pmpt-eject measured telemetry" src=".github/assets/metrics-light.svg" width="100%" />
 </picture>
 
-118 offline tests across 31 suites (`npm test`, 786 ms on Node 24) run against two **real recorded CDP transcripts** in `test/fixtures/transcripts/`, captured from an actual Chrome over an actual DevTools WebSocket, including bodies Chrome really did base64-encode. Nothing in the suite mocks the protocol.
+129 offline tests across 32 suites (`npm test`, ~2.6 s on Node 24 on Windows) run against two **real recorded CDP transcripts** in `test/fixtures/transcripts/`, captured from an actual Chrome over an actual DevTools WebSocket, including bodies Chrome really did base64-encode. Nothing in the suite mocks the protocol.
 
 ```bash
 npm test
@@ -321,9 +323,14 @@ const args = await prompts.expand({ id: 'pmpt_abc', version: '2', variables: { c
 | `ttlMs` | `60000` | Age at which a cached copy is revalidated. `0` revalidates on every call. |
 | `onWarning` | `console.warn` | Called when a stale copy is served, or a prompt file cannot be read |
 | `timeoutMs` | `10000` | Per-request timeout for remote sources |
+| `failureBackoffMs` | `min(ttlMs, 10000)` or `1000` at `ttlMs: 0` | Backoff window after a failed background refresh |
 | `fetchImpl` | global `fetch` | Inject your own (proxies, retries, instrumentation) |
 | `now` | `Date.now` | Injectable clock, for tests |
 | `publicKey` | *(optional)* | Ed25519 public key to verify `index.json` against `index.json.sig` (DSSE v1.0) |
+| `signatureFile` | `'index.json.sig'` | Detached DSSE signature filename |
+| `expectedKeyId` | *(optional)* | Restrict verification to a specific DSSE `keyid` |
+| `rollout` | *(optional)* | Per-prompt sticky canary rollout policies (`stable`, `canary`, `percentage`, `salt`) |
+| `onShadowCheck` | *(optional)* | Callback receiving shadow `{{var}}` expand check reports |
 
 **Methods**
 
@@ -370,9 +377,13 @@ never throws, and it backs off instead of hammering a source that is down.
 <summary><strong>CLI flags and exit codes</strong></summary>
 
 ```text
-pmpt-eject capture [options]      rescue prompts from your logged-in Chrome
-pmpt-eject scan [dir] [options]   find pmpt_ ids in your code, flag the unrescued
-pmpt-eject doctor [dir]           countdown + a scan summary
+pmpt-eject capture [options]                    rescue prompts from a logged-in Chrome
+pmpt-eject scan [dir] [options]                 find pmpt_ ids in your code, flag unrescued ones
+pmpt-eject doctor [dir] [options]               shutdown status + store and scan summary
+pmpt-eject sign [dir] [options]                 pin sha256 hashes and sign index.json (DSSE v1.0)
+pmpt-eject verify [dir] [options]               verify index.json.sig and pinned prompt sha256s
+pmpt-eject compile <id> --to <target> [options] compile a prompt to another provider payload
+pmpt-eject shadow <id> --shadow <v> [options]   compare {{var}} resolution against a candidate version
 pmpt-eject --help | --version
 ```
 
@@ -381,14 +392,43 @@ pmpt-eject --help | --version
 | `capture` | `--port <n>` | DevTools port (default `9222`) |
 | `capture` | `--out <dir>` | Store directory (default `prompts`) |
 | `capture` | `--match <str>` | Tab URL substring to attach to (default `platform.openai.com`) |
-| `capture` | `--target <n>` | Pick tab `n` when several match, instead of being asked |
+| `capture` | `--target <n>` | Pick tab `n` (non-negative integer) when several match |
 | `capture` | `--record <file>` | Also write the raw CDP transcript to `<file>` (jsonl) |
 | `scan` | `--strict` | Exit `1` if any id is `STRANDED` (CI gate) |
 | `scan` | `--prompts <dir>` | Store to check against (default `<dir>/prompts`) |
 | `scan` | `--json` | Machine-readable output |
 | `doctor` | `--prompts <dir>` | Store to check against (default `<dir>/prompts`) |
+| `sign` | `--key <pem>` | Ed25519 private key PEM path |
+| `sign` | `--keygen <prefix>` | Generate `<prefix>.key.pem` and `<prefix>.pub.pem`, then sign |
+| `sign` | `--key-id <id>` | Override the DSSE `keyid` written to `index.json.sig` |
+| `verify` | `--pubkey <pem>` | Ed25519 public key PEM path (required) |
+| `verify` | `--expected-key-id <id>` | Require a matching DSSE `keyid` |
+| `verify` | `--json` | Machine-readable output |
+| `compile` | `--to <target>` | `anthropic`, `gemini-interactions`, or `xai-responses` (required) |
+| `compile` | `--prompts <dir>` | Store directory (default `prompts`) |
+| `compile` | `--version <v>` | Prompt version (default latest) |
+| `compile` | `--var <k=v>` | Substitute placeholder value (repeatable) |
+| `compile` | `--model <m>` | Target provider model override |
+| `compile` | `--strict` | Exit `1` if compilation produces lossy warnings (`severity !== "info"`) |
+| `shadow` | `--shadow <v>` | Candidate version to compare against (required) |
+| `shadow` | `--prompts <dir>` | Store directory (default `prompts`) |
+| `shadow` | `--primary <v>` | Primary version (default latest) |
+| `shadow` | `--var <k=v>` | Substitute placeholder value (repeatable) |
+| `shadow` | `--json` | Machine-readable output |
 
-Exit codes: **0** ok &middot; **1** gate failed (`scan --strict` found stranded ids) &middot; **2** usage or environment error.
+```bash
+# Sign a rescued store with a fresh Ed25519 key pair, then verify it
+npx pmpt-eject sign ./prompts --keygen ./keys/prompts
+npx pmpt-eject verify ./prompts --pubkey ./keys/prompts.pub.pem
+
+# Compile a stored prompt to Gemini Interactions JSON
+npx pmpt-eject compile pmpt_abc --prompts ./prompts --to gemini-interactions --model gemini-helium
+
+# Shadow-check candidate version 3 against primary version 2
+npx pmpt-eject shadow pmpt_abc --prompts ./prompts --primary 2 --shadow 3 --var customer_name=Acme
+```
+
+Exit codes: **0** ok &middot; **1** gate failed (`scan --strict`, `verify` mismatch, `compile --strict` lossy warnings, or `shadow` failure) &middot; **2** usage or environment error.
 
 </details>
 
@@ -480,9 +520,9 @@ Exit codes: **0** ok &middot; **1** gate failed (`scan --strict` found stranded 
 - **`capture` only sees what the dashboard fetches.** Open each prompt, and each version you want.
   A prompt you never click is a prompt that never crosses the wire. `scan` exists to tell you which
   ones you missed.
-- **`capture` becomes useless on 2026-11-30**, when there is nothing left to capture.
-  **The resolver does not**: it reads a store you own, on disk or over plain HTTPS, and keeps
-  working indefinitely. Capture is a one-time rescue; the resolver is the replacement.
+- **`capture` stopped working on 2026-11-30**, when OpenAI shut down `v1/prompts`.
+  **The resolver, signing, IR compilers, and shadow checks do not**: they read a store you own,
+  on disk or over plain HTTPS, and keep working indefinitely.
 - **No writing back to OpenAI.** There is no API for it, and after the shutdown there is no target.
 - **No source rewriting.** `scan` tells you where every `pmpt_` id is; changing those call sites is
   your call, not a codemod's.
@@ -500,4 +540,4 @@ Exit codes: **0** ok &middot; **1** gate failed (`scan --strict` found stranded 
 
 ## License
 
-[MIT](LICENSE) &copy; 2026 Booyaka101
+[MIT](LICENSE) &copy; 2026-2027 Christo Bosch (Booyaka101)
